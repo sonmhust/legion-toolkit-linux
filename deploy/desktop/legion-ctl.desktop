@@ -1,0 +1,27 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Legion Ctl
+GenericName=Lenovo Legion Hardware Control
+Comment=Lenovo Legion Hardware Control & Automation
+TryExec=/usr/bin/legion-gui
+Exec=/usr/bin/legion-gui
+Icon=legion-ctl
+Terminal=false
+Categories=System;Settings;HardwareSettings;
+Keywords=lenovo;legion;fan;power;thermal;battery;gpu;rgb;
+StartupNotify=true
+StartupWMClass=legion-gui
+Actions=Quiet;Balanced;Performance;
+
+[Desktop Action Quiet]
+Name=Set Quiet Mode
+Exec=/usr/bin/legion-cli power-mode set quiet
+
+[Desktop Action Balanced]
+Name=Set Balanced Mode
+Exec=/usr/bin/legion-cli power-mode set balanced
+
+[Desktop Action Performance]
+Name=Set Performance Mode
+Exec=/usr/bin/legion-cli power-mode set performance

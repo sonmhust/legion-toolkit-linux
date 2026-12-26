@@ -1,0 +1,23 @@
+[package]
+name = "legion-gui"
+version = "0.1.12"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "legion_gui_lib"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+legion-core = { path = "../../../crates/legion-core" }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2"
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

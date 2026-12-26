@@ -1,0 +1,44 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Legion Ctl",
+  "version": "0.1.12",
+  "identifier": "com.legionctl.app",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Utility",
+    "shortDescription": "Lightweight Lenovo Legion hardware control for Linux Mint",
+    "longDescription": "Legion Ctl provides power mode management, fan curves, battery care, dGPU monitoring, display controls, and event-driven automation for Lenovo Legion laptops on Linux Mint.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/256x256.png",
+      "icons/512x512.png",
+      "icons/icon.ico"
+    ],
+    "linux": {
+      "deb": {
+        "depends": [
+          "libwebkit2gtk-4.1-0",
+          "libayatana-appindicator3-1",
+          "x11-xserver-utils"
+        ],
+        "section": "utils",
+        "priority": "optional"
+      }
+    }
+  }
+}

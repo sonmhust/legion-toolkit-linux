@@ -1,0 +1,20 @@
+# udev rules for legion-ctl
+#
+# Installed by .deb to: /lib/udev/rules.d/99-legion-ctl.rules
+# (or by script to:     /etc/udev/rules.d/99-legion-ctl.rules)
+#
+# Reload with:
+#   sudo udevadm control --reload-rules
+#   sudo udevadm trigger --subsystem-match=backlight --subsystem-match=hidraw --subsystem-match=power_supply --subsystem-match=leds
+
+# 1. Panel backlight brightness write access for unprivileged legion-gui
+ACTION=="add|change", SUBSYSTEM=="backlight", RUN+="/usr/bin/chgrp legion-ctl /sys/class/backlight/%k/brightness", RUN+="/usr/bin/chmod 0664 /sys/class/backlight/%k/brightness"
+
+# 2. Keyboard backlight LED brightness write access (platform::kbd_backlight)
+ACTION=="add|change", SUBSYSTEM=="leds", KERNEL=="platform::kbd_backlight", RUN+="/bin/chgrp legion-ctl /sys%p/brightness", RUN+="/bin/chmod 0664 /sys%p/brightness"
+
+# 3. ITE 048d USB HID RGB keyboards (4-Zone / Spectrum)
+ACTION=="add|change", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="048d", GROUP="legion-ctl", MODE="0660"
+
+# 4. Battery charge_types sysfs attribute (Conservation / Rapid Charge / Standard)
+ACTION=="add|change", SUBSYSTEM=="power_supply", KERNEL=="BAT*", ATTR{charge_types}=="*", RUN+="/bin/chgrp legion-ctl /sys%p/charge_types", RUN+="/bin/chmod 0664 /sys%p/charge_types"

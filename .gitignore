@@ -1,2 +1,11 @@
 LLLRefs/
 LLTRefs/
+target/
+node_modules/
+dist/
+apps/legion-gui/src-tauri/gen/
+gemini-code-*.txt
+hardware_dump_*.txt
+LEGION_CTL_PLAN.md
+PROJECT_STATUS.md
+ui-spec.md

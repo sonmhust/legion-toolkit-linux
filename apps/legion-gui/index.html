@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Legion Ctl</title>
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <header class="kpi-strip">
+        <div class="topbar-brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <circle cx="12" cy="12" r="9.5" stroke="currentColor" stroke-width="1.6" />
+              <circle cx="12" cy="12" r="2.2" fill="currentColor" />
+              <path
+                d="M12 4.5C13.8 6.4 13.8 8.7 12 9.8M18.5 15.8C16 16.4 14 15.2 13.9 13.1M5.5 15.8C6.1 13.3 8.1 12.1 10.1 13.1"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+              />
+            </svg>
+          </span>
+          <div class="brand-text">
+            <span class="brand-title">LEGION CTL</span>
+            <span class="brand-sub" id="brand-model-name">Detecting model...</span>
+          </div>
+        </div>
+
+        <div class="kpi-items" aria-label="Live System Metrics">
+          <div class="kpi-item">
+            <span class="kpi-item__label">Processor</span>
+            <div class="kpi-item__val-row">
+              <span class="kpi-item__num" data-kpi="cpu-temp">--</span>
+              <span class="kpi-item__unit">°C</span>
+            </div>
+          </div>
+
+          <div class="kpi-item">
+            <span class="kpi-item__label">Graphics</span>
+            <div class="kpi-item__val-row">
+              <span class="kpi-item__num" data-kpi="gpu-temp">--</span>
+              <span class="kpi-item__unit" data-kpi-unit="gpu-temp">°C</span>
+            </div>
+          </div>
+
+          <div class="kpi-item">
+            <span class="kpi-item__label">Wall Power</span>
+            <div class="kpi-item__val-row">
+              <span class="kpi-item__num" data-kpi="wall-power">--</span>
+              <span class="kpi-item__unit">W</span>
+            </div>
+          </div>
+
+          <div class="kpi-item">
+            <span class="kpi-item__label">Battery</span>
+            <div class="kpi-item__val-row">
+              <span class="kpi-item__num" data-kpi="battery">--</span>
+              <span class="kpi-item__unit">%</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="kpi-actions">
+          <button
+            type="button"
+            class="btn-circle"
+            id="btn-sync"
+            aria-label="Sync hardware status"
+            title="Sync hardware status"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M20 12a8 8 0 0 1-13.66 5.66M4 12a8 8 0 0 1 13.66-5.66"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+              />
+              <path
+                d="M17.5 3.5v3.8h-3.8M6.5 20.5v-3.8h3.8"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            class="btn-circle"
+            id="btn-alerts"
+            aria-label="Alerts"
+            title="Alerts"
+            aria-expanded="false"
+            aria-controls="alerts-popover"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M18 8.5a6 6 0 1 0-12 0c0 6-2.5 7.5-2.5 7.5h17S18 14.5 18 8.5Z"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linejoin="round"
+              />
+              <path
+                d="M10.2 19a2 2 0 0 0 3.6 0"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+              />
+            </svg>
+            <span class="btn-circle__dot hidden" id="alerts-dot" aria-hidden="true"></span>
+          </button>
+
+          <button
+            type="button"
+            class="btn-circle"
+            id="btn-power-info"
+            aria-label="Power details"
+            title="Power details"
+            aria-expanded="false"
+            aria-controls="power-info-popover"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.8" />
+              <path
+                d="M12 11v5M12 7.8h.01"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+              />
+            </svg>
+          </button>
+
+          <div
+            id="alerts-popover"
+            class="popover popover--top-right hidden"
+            role="dialog"
+            aria-label="Active Alerts"
+            hidden
+          >
+            <div class="popover__header">
+              <span class="popover__title">Alerts</span>
+              <span class="badge badge-neutral" id="alerts-count">0</span>
+            </div>
+            <div class="popover__body" id="alerts-popover-body">
+              <p class="popover__empty">Everything looks normal. No active alerts.</p>
+            </div>
+          </div>
+
+          <div
+            id="power-info-popover"
+            class="popover popover--top-right hidden"
+            role="dialog"
+            aria-label="Power and Connection Details"
+            hidden
+          >
+            <div class="popover__header">
+              <span class="popover__title">Power Details</span>
+              <span class="badge badge-neutral" id="power-info-conn">Connecting</span>
+            </div>
+            <div class="popover__body">
+              <div class="popover-kv">
+                <span class="popover-kv__key">Power Source</span>
+                <span class="popover-kv__val" id="power-info-source">--</span>
+              </div>
+              <div class="popover-kv">
+                <span class="popover-kv__key">Screen Refresh</span>
+                <span class="popover-kv__val" id="power-info-hz">-- Hz</span>
+              </div>
+              <div class="popover-kv">
+                <span class="popover-kv__key">Current Mode</span>
+                <span class="popover-kv__val" id="power-info-mode">--</span>
+              </div>
+              <p class="popover__note" id="power-info-summary">
+                Waiting for hardware status.
+              </p>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <div id="conn-banner" class="conn-banner hidden" role="alert">
+        Reconnecting to the power service. Controls will unlock shortly.
+      </div>
+
+      <div id="warning-bar" class="warning-bar hidden" role="status" aria-live="polite"></div>
+
+      <main class="tab-content">
+        <div class="content-wrap">
+          <section
+            id="view-dashboard"
+            class="view-pane"
+            role="tabpanel"
+            aria-labelledby="tab-dashboard"
+          ></section>
+          <section
+            id="view-tuning"
+            class="view-pane hidden"
+            role="tabpanel"
+            aria-labelledby="tab-tuning"
+            hidden
+          ></section>
+          <section
+            id="view-automation"
+            class="view-pane hidden"
+            role="tabpanel"
+            aria-labelledby="tab-automation"
+            hidden
+          ></section>
+          <section
+            id="view-debug"
+            class="view-pane hidden"
+            role="tabpanel"
+            aria-label="Hardware Simulator"
+            hidden
+          ></section>
+        </div>
+      </main>
+
+      <footer class="dock-footer">
+        <nav class="floating-dock" role="tablist" aria-label="Legion Ctl Sections">
+          <button
+            type="button"
+            class="dock-btn active"
+            id="tab-dashboard"
+            role="tab"
+            aria-selected="true"
+            aria-controls="view-dashboard"
+            aria-label="Overview"
+            title="Overview"
+            tabindex="0"
+            data-tab="dashboard"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <rect x="3.5" y="3.5" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.8" />
+              <rect x="13.5" y="3.5" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.8" />
+              <rect x="3.5" y="13.5" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.8" />
+              <rect x="13.5" y="13.5" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.8" />
+            </svg>
+            <span class="dock-btn__label">Overview</span>
+          </button>
+
+          <button
+            type="button"
+            class="dock-btn"
+            id="tab-tuning"
+            role="tab"
+            aria-selected="false"
+            aria-controls="view-tuning"
+            aria-label="Tuning"
+            title="Tuning"
+            tabindex="-1"
+            data-tab="tuning"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M4 17c3.5-8 6.5-8 8.5-3s4.5 2 7.5-7"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+              <circle cx="9.5" cy="11.5" r="2" fill="currentColor" />
+              <circle cx="16.5" cy="12.5" r="2" fill="currentColor" />
+            </svg>
+            <span class="dock-btn__label">Tuning</span>
+          </button>
+
+          <button
+            type="button"
+            class="dock-btn"
+            id="tab-automation"
+            role="tab"
+            aria-selected="false"
+            aria-controls="view-automation"
+            aria-label="Automation"
+            title="Automation"
+            tabindex="-1"
+            data-tab="automation"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M4 7h9M17 7h3M4 17h3M11 17h9"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+              />
+              <circle cx="15" cy="7" r="2.2" stroke="currentColor" stroke-width="1.8" />
+              <circle cx="9" cy="17" r="2.2" stroke="currentColor" stroke-width="1.8" />
+            </svg>
+            <span class="dock-btn__label">Automation</span>
+          </button>
+        </nav>
+      </footer>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

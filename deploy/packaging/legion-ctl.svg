@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="55%" stop-color="#0b1324"/>
+      <stop offset="100%" stop-color="#060b16"/>
+    </linearGradient>
+    <linearGradient id="borderGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#06b6d4"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+    <linearGradient id="bladeGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#0284c7" stop-opacity="0.10"/>
+    </linearGradient>
+    <linearGradient id="emblemGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#e0f2fe"/>
+      <stop offset="45%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer chamfered dark-slate shield (transparent corners) -->
+  <polygon
+    points="256,22 454,96 454,284 256,490 58,284 58,96"
+    fill="url(#bgGrad)"
+    stroke="url(#borderGrad)"
+    stroke-width="18"
+    stroke-linejoin="miter"/>
+
+  <!-- Subtle inner geometric frame -->
+  <polygon
+    points="256,52 426,116 426,274 256,454 86,274 86,116"
+    fill="none"
+    stroke="#1e293b"
+    stroke-width="6"/>
+
+  <!-- Aerodynamic fan-blade turbine ring behind emblem -->
+  <circle cx="256" cy="242" r="118" fill="none" stroke="#1e293b" stroke-width="10"/>
+  <path d="M 256 126 A 116 116 0 0 1 358 186 L 318 208 A 72 72 0 0 0 256 170 Z" fill="url(#bladeGrad)"/>
+  <path d="M 358 298 A 116 116 0 0 1 256 358 L 256 314 A 72 72 0 0 0 318 276 Z" fill="url(#bladeGrad)"/>
+  <path d="M 154 298 A 116 116 0 0 1 154 186 L 194 208 A 72 72 0 0 0 194 276 Z" fill="url(#bladeGrad)"/>
+
+  <!-- Sharp stylized geometric Legion 'L' emblem -->
+  <polygon
+    points="168,128 228,128 228,288 352,288 326,348 168,348"
+    fill="url(#emblemGrad)"/>
+
+  <!-- Precision diagonal accent notch (Legion turbine chevron) -->
+  <polygon
+    points="266,140 356,140 330,194 266,194"
+    fill="#06b6d4"/>
+  <polygon
+    points="266,216 320,216 300,258 266,258"
+    fill="#38bdf8"
+    opacity="0.85"/>
+</svg>
