@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use tokio::sync::{mpsc, watch};
 
@@ -136,7 +136,7 @@ pub fn spawn_linux_event_watchers(
             "--object-path",
             "/org/freedesktop/login1",
         ],
-        tx,
+        tx.clone(),
         Arc::clone(&children),
         |line, last_resume, _, tx| {
             if line.contains("PrepareForSleep") && line.contains("false") {
@@ -151,6 +151,35 @@ pub fn spawn_linux_event_watchers(
             }
         },
     );
+
+    // 3. Fallback suspend/resume detector: compares CLOCK_REALTIME vs CLOCK_MONOTONIC
+    //    every 2s so resume is still detected even if gdbus misses a D-Bus signal.
+    let mut clock_shutdown = shutdown.clone();
+    tokio::spawn(async move {
+        let mut prev_mono = Instant::now();
+        let mut prev_wall = SystemTime::now();
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {
+                    let now_mono = Instant::now();
+                    let now_wall = SystemTime::now();
+                    let mono_dt = now_mono.saturating_duration_since(prev_mono);
+                    if let Ok(wall_dt) = now_wall.duration_since(prev_wall) {
+                        if wall_dt > mono_dt.saturating_add(Duration::from_secs(5)) {
+                            let _ = tx.send(LinuxOsEvent::SystemResumed);
+                        }
+                    }
+                    prev_mono = now_mono;
+                    prev_wall = now_wall;
+                }
+                res = clock_shutdown.changed() => {
+                    if res.is_err() || *clock_shutdown.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
 
     // Ensure spawned monitor child processes are terminated on daemon shutdown.
     tokio::spawn(async move {
@@ -185,13 +214,27 @@ fn spawn_line_watcher<F>(
         + Send
         + 'static,
 {
-    let mut cmd = Command::new(program);
-    cmd.args(args)
+    // Wrap with `stdbuf -oL` when available so piped stdout from `gdbus monitor`
+    // and `udevadm monitor` flushes every line immediately instead of block-buffering 4 KB.
+    let mut child_res = Command::new("stdbuf")
+        .arg("-oL")
+        .arg(program)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        .spawn();
 
-    let Ok(mut child) = cmd.spawn() else {
+    if child_res.is_err() {
+        child_res = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+
+    let Ok(mut child) = child_res else {
         return;
     };
 

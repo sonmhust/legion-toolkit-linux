@@ -9,8 +9,8 @@ use legion_core::DEFAULT_TCP_ADDR;
 #[cfg(unix)]
 use legion_core::DEFAULT_UNIX_SOCKET;
 use legion_core::{
-    AppConfig, Capabilities, DeviceState, DgpuStatus, HelloInfo, IpcEvent, IpcRequest, IpcResponse,
-    QuickAction,
+    AppConfig, AutomationAction, Capabilities, DeviceState, DgpuStatus, HelloInfo, IpcEvent,
+    IpcRequest, IpcResponse, PowerSource, QuickAction,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -62,12 +62,47 @@ pub(crate) fn resolve_socket_endpoint_with_env(
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum DisplayOp {
     Refresh(u32),
     Brightness(u8),
     Resolution { width: u32, height: u32 },
     Scale(u16),
+}
+
+fn collect_startup_display_ops(config: &AppConfig, power_source: PowerSource) -> Vec<DisplayOp> {
+    if !config.automation.enabled {
+        return Vec::new();
+    }
+    let coarse = power_source.automation_trigger();
+    let specific = power_source.specific_automation_trigger();
+    let mut ops = Vec::new();
+    for rule in &config.automation.rules {
+        if !rule.enabled || !rule.run_on_startup {
+            continue;
+        }
+        if rule.trigger != coarse && specific.as_ref() != Some(&rule.trigger) {
+            continue;
+        }
+        for action in &rule.actions {
+            match *action {
+                AutomationAction::DisplayResolution { width, height } => {
+                    ops.push(DisplayOp::Resolution { width, height });
+                }
+                AutomationAction::DisplayRefreshRate { hz } => {
+                    ops.push(DisplayOp::Refresh(hz));
+                }
+                AutomationAction::DisplayScale { percent } => {
+                    ops.push(DisplayOp::Scale(percent));
+                }
+                AutomationAction::DisplayBrightness { percent } => {
+                    ops.push(DisplayOp::Brightness(percent));
+                }
+                _ => {}
+            }
+        }
+    }
+    ops
 }
 
 struct DisplayJob {
@@ -119,6 +154,7 @@ pub struct IpcClient {
     socket_endpoint: String,
     next_id: AtomicU64,
     window_open: AtomicBool,
+    startup_display_replayed: AtomicBool,
     sub_notify: Notify,
     status: RwLock<ConnectionStatus>,
     tray: Mutex<Option<Arc<TrayController>>>,
@@ -142,6 +178,7 @@ impl IpcClient {
             socket_endpoint,
             next_id: AtomicU64::new(1),
             window_open: AtomicBool::new(false),
+            startup_display_replayed: AtomicBool::new(false),
             sub_notify: Notify::new(),
             status: RwLock::new(ConnectionStatus::default()),
             tray: Mutex::new(None),
@@ -460,11 +497,11 @@ impl IpcClient {
             .call("subscribe", serde_json::json!({ "interval_ms": interval_ms }))
             .await;
 
-        let mut auto_switch_refresh_rate = false;
+        let mut loaded_config: Option<AppConfig> = None;
         if let Ok(config_val) = self.call("get_config", serde_json::json!({})).await {
             if let Ok(config) = serde_json::from_value::<AppConfig>(config_val) {
-                auto_switch_refresh_rate = config.auto_switch_refresh_rate;
                 tray.update_quick_actions(app, &config.quick_actions);
+                loaded_config = Some(config);
             }
         }
 
@@ -475,8 +512,23 @@ impl IpcClient {
                     status.dgpu_status = Some(state.dgpu_status.clone());
                 }
                 tray.update_from_state(&state);
-                if auto_switch_refresh_rate {
-                    self.enqueue_display_op(DisplayOp::Refresh(state.target_refresh_hz));
+
+                let mut refresh_handled = false;
+                if let Some(ref config) = loaded_config {
+                    if !self.startup_display_replayed.swap(true, Ordering::SeqCst) {
+                        let ops =
+                            collect_startup_display_ops(config, state.telemetry.power_source);
+                        if !ops.is_empty() {
+                            refresh_handled =
+                                ops.iter().any(|op| matches!(op, DisplayOp::Refresh(_)));
+                            for op in ops {
+                                self.enqueue_display_op(op);
+                            }
+                        }
+                    }
+                    if !refresh_handled && config.auto_switch_refresh_rate {
+                        self.enqueue_display_op(DisplayOp::Refresh(state.target_refresh_hz));
+                    }
                 }
                 emit_if_main_open(app, "state_changed", state);
             }
@@ -985,5 +1037,44 @@ mod tests {
         assert_eq!(final_settings.scale_percent, 100);
         assert_eq!(final_settings.brightness_percent, 15);
         assert_eq!(emitted.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn collect_startup_display_ops_replays_matching_rule_in_order() {
+        use super::{collect_startup_display_ops, DisplayOp};
+        use legion_core::{AppConfig, PowerSource};
+
+        let mut cfg = AppConfig::default();
+        // Disabled automation produces no ops.
+        assert!(collect_startup_display_ops(&cfg, PowerSource::Battery).is_empty());
+
+        cfg.automation.enabled = true;
+        let bat_ops = collect_startup_display_ops(&cfg, PowerSource::Battery);
+        assert_eq!(
+            bat_ops,
+            vec![
+                DisplayOp::Resolution {
+                    width: 1680,
+                    height: 1050,
+                },
+                DisplayOp::Refresh(60),
+                DisplayOp::Scale(100),
+                DisplayOp::Brightness(50),
+            ]
+        );
+
+        let ac_ops = collect_startup_display_ops(&cfg, PowerSource::AcFull);
+        assert_eq!(
+            ac_ops,
+            vec![
+                DisplayOp::Resolution {
+                    width: 2560,
+                    height: 1600,
+                },
+                DisplayOp::Refresh(165),
+                DisplayOp::Scale(100),
+                DisplayOp::Brightness(80),
+            ]
+        );
     }
 }

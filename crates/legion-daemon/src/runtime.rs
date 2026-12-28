@@ -269,6 +269,7 @@ struct RuntimeInner {
     #[cfg(target_os = "linux")]
     tracked_processes: Option<HashSet<String>>,
     last_dgpu_poll_ms: u64,
+    last_resume_instant: Option<Instant>,
     fan_curve_reapply_gen: u64,
     fan_curve_reapply_tx: watch::Sender<Option<u64>>,
 }
@@ -1186,6 +1187,7 @@ impl DaemonRuntime {
             #[cfg(target_os = "linux")]
             tracked_processes: None,
             last_dgpu_poll_ms: 0,
+            last_resume_instant: None,
             fan_curve_reapply_gen: 0,
             fan_curve_reapply_tx,
         };
@@ -1449,11 +1451,33 @@ impl DaemonRuntime {
         }
     }
 
-    /// Invoked on Linux `logind` `PrepareForSleep(false)` resume events:
-    /// re-applies persisted fan curve, soft limits, and keyboard backlight, then fires `OnResume` rules.
+    /// Invoked on Linux `logind` `PrepareForSleep(false)` (or wall-clock jump fallback)
+    /// resume events: re-applies persisted fan curve, soft limits, and keyboard backlight,
+    /// then fires `OnResume` rules — or, when no explicit `OnResume` rule is configured,
+    /// re-applies the active power-source automation rule (`AcConnected` / `BatteryDisconnected`).
     pub async fn handle_system_resume(&self) {
         let caps = self.backend.capabilities();
         let mut inner = self.inner.lock().await;
+
+        let now = Instant::now();
+        if let Some(prev) = inner.last_resume_instant {
+            if now.saturating_duration_since(prev) < Duration::from_secs(3) {
+                return;
+            }
+        }
+        inner.last_resume_instant = Some(now);
+
+        let live_telemetry = run_blocking(&self.backend, |b| b.read_telemetry()).await.ok();
+        let current_source = live_telemetry
+            .as_ref()
+            .map(|t| t.power_source)
+            .unwrap_or(inner.last_telemetry.power_source);
+        if let Some(ref tel) = live_telemetry {
+            inner.last_telemetry = tel.clone();
+            inner.last_battery_percent = tel.battery_percent;
+            inner.debouncer =
+                PowerSourceDebouncer::new(tel.power_source, inner.config.power_source_debounce_ms);
+        }
 
         if caps.keyboard_backlight {
             let level = inner.keyboard_backlight;
@@ -1477,61 +1501,83 @@ impl DaemonRuntime {
         }
         inner.cancel_fan_curve_reapply();
 
-        let has_on_resume_mode_rule = inner.config.automation.enabled
-            && inner.config.automation.rules.iter().any(|r| {
-                r.enabled
-                    && r.trigger == AutomationTrigger::OnResume
-                    && r.actions.iter().any(|a| {
-                        matches!(
-                            a,
-                            AutomationAction::PowerMode { .. }
-                                | AutomationAction::ApplyPreset { .. }
-                        )
-                    })
-            });
-
-        if !has_on_resume_mode_rule {
-            if let Ok(tel) = run_blocking(&self.backend, |b| b.read_telemetry()).await {
-                let on_ac = matches!(
-                    tel.power_source,
-                    PowerSource::AcFull | PowerSource::AcLowWattage | PowerSource::AcUnknown
-                );
-                if on_ac
-                    && inner.last_telemetry.power_mode != PowerMode::Balanced
-                    && inner
-                        .set_power_mode_with_readback(
-                            &self.backend,
-                            &self.events_tx,
-                            PowerMode::Balanced,
-                        )
-                        .await
-                        .is_ok()
-                {
-                    inner.manual_override = false;
-                    let _ = self.events_tx.send(IpcEvent::StateChanged(inner.device_state()));
-                }
-            }
-        }
-
-        if inner.config.automation.enabled {
-            let matching_rules: Vec<AutomationRule> = inner
+        let on_resume_rules: Vec<AutomationRule> = if inner.config.automation.enabled {
+            inner
                 .config
                 .automation
                 .rules
                 .iter()
                 .filter(|r| r.enabled && r.trigger == AutomationTrigger::OnResume)
                 .cloned()
-                .collect();
-            for rule in &matching_rules {
-                inner
-                    .execute_automation_rule_locked(
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let rules_to_run: Vec<AutomationRule> = if !on_resume_rules.is_empty() {
+            on_resume_rules
+        } else if inner.config.automation.enabled {
+            let coarse_trigger = current_source.automation_trigger();
+            let specific_trigger = current_source.specific_automation_trigger();
+            inner
+                .config
+                .automation
+                .rules
+                .iter()
+                .filter(|r| {
+                    r.enabled
+                        && (r.trigger == coarse_trigger
+                            || specific_trigger.as_ref() == Some(&r.trigger))
+                })
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let has_mode_rule = rules_to_run.iter().any(|r| {
+            r.actions.iter().any(|a| {
+                matches!(
+                    a,
+                    AutomationAction::PowerMode { .. } | AutomationAction::ApplyPreset { .. }
+                )
+            })
+        });
+
+        if !has_mode_rule {
+            let on_ac = matches!(
+                current_source,
+                PowerSource::AcFull | PowerSource::AcLowWattage | PowerSource::AcUnknown
+            );
+            if on_ac
+                && inner.last_telemetry.power_mode != PowerMode::Balanced
+                && inner
+                    .set_power_mode_with_readback(
                         &self.backend,
-                        &self.config_store,
                         &self.events_tx,
-                        rule,
+                        PowerMode::Balanced,
                     )
-                    .await;
+                    .await
+                    .is_ok()
+            {
+                inner.manual_override = false;
+                let _ = self.events_tx.send(IpcEvent::StateChanged(inner.device_state()));
             }
+        }
+
+        eprintln!(
+            "legion-daemon: system resumed (power_source={current_source:?}), executing {} automation rule(s)",
+            rules_to_run.len()
+        );
+        for rule in &rules_to_run {
+            inner
+                .execute_automation_rule_locked(
+                    &self.backend,
+                    &self.config_store,
+                    &self.events_tx,
+                    rule,
+                )
+                .await;
         }
 
         let _ = self.events_tx.send(IpcEvent::StateChanged(inner.device_state()));
@@ -3003,6 +3049,70 @@ mod tests {
                 .any(|e| matches!(e, IpcEvent::DisplayScaleRequested { percent: 100 })),
             "expected DisplayScaleRequested(100), got {events:?}"
         );
+
+        let _ = std::fs::remove_file(&cfg_path);
+    }
+
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn handle_system_resume_runs_matching_power_source_rule_and_deduplicates() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let cfg_path = std::env::temp_dir().join(format!(
+            "legion_rt_resume_{}_{}.toml",
+            std::process::id(),
+            nanos
+        ));
+        let store = ConfigStore::new(cfg_path.clone());
+        let mut cfg = AppConfig::default();
+        cfg.automation.enabled = true;
+        store.save(&cfg).unwrap();
+
+        let backend = Arc::new(MockBackend::new());
+        backend
+            .apply_debug_sim(legion_core::ipc::DebugSimAction::SetPowerSource(
+                PowerSource::Battery,
+            ))
+            .unwrap();
+        let runtime = DaemonRuntime::new_mock(backend, store).await.unwrap();
+        let mut rx = runtime.subscribe_events();
+
+        // First resume call fires BatteryDisconnected automation rule even without an OnResume rule.
+        runtime.handle_system_resume().await;
+        // Immediate duplicate call (e.g., gdbus + wall-clock backup) must be deduplicated.
+        runtime.handle_system_resume().await;
+
+        let mut events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
+        }
+
+        let executed_count = events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    IpcEvent::AutomationRuleExecuted { rule_id, .. }
+                        if rule_id == "battery_disconnected"
+                )
+            })
+            .count();
+        assert_eq!(
+            executed_count, 1,
+            "expected battery_disconnected to execute exactly once on resume, got {events:?}"
+        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            IpcEvent::DisplayResolutionRequested {
+                width: 1680,
+                height: 1050
+            }
+        )));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, IpcEvent::DisplayRefreshRequested { hz: 60 })));
 
         let _ = std::fs::remove_file(&cfg_path);
     }

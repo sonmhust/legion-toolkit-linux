@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Legion Ctl",
-  "version": "0.1.12",
+  "version": "0.1.14",
   "identifier": "com.legionctl.app",
   "build": {
     "beforeDevCommand": "npm run dev",
