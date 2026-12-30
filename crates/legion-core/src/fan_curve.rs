@@ -32,7 +32,11 @@ pub struct FanCurve {
 }
 
 impl FanCurve {
-    /// Validates fan curve against LenovoLegionLinux (`legion-laptop.c`) hardware rules.
+    /// Validates fan curve against `LenovoLegionLinux` (`legion-laptop.c`) hardware rules.
+    ///
+    /// # Errors
+    /// Returns [`PolicyError::InvalidFanCurve`] if point count, ramp rates, RPMs,
+    /// temperature thresholds, monotonicity, or the final sentinel point (`127`) are invalid.
     pub fn validate(&self) -> Result<(), PolicyError> {
         if self.points.is_empty() || self.points.len() > MAX_FAN_CURVE_POINTS {
             return Err(PolicyError::InvalidFanCurve(format!(

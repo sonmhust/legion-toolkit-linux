@@ -1,3 +1,8 @@
+//! Tauri desktop frontend host for Legion Ctl.
+//!
+//! Bridges the web UI and system tray to `legion-daemon` over IPC and drives
+//! local desktop display, backlight, and audio controls.
+
 mod display;
 mod ipc_client;
 mod tray;

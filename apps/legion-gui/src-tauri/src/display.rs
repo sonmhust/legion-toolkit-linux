@@ -73,7 +73,7 @@ impl MockDisplay {
     pub fn is_audio_muted(&self) -> bool {
         self.state
             .lock()
-            .expect("mock display lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .audio_muted
     }
 
@@ -81,7 +81,7 @@ impl MockDisplay {
     pub fn display_off_count(&self) -> u32 {
         self.state
             .lock()
-            .expect("mock display lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .display_off_count
     }
 }
@@ -855,11 +855,6 @@ pub fn default_display_backend(force_mock: bool) -> Arc<dyn DisplayBackend> {
             }
         }
     }
-}
-
-#[allow(dead_code)]
-pub fn create_display_backend() -> Arc<dyn DisplayBackend> {
-    default_display_backend(false)
 }
 
 #[cfg(test)]

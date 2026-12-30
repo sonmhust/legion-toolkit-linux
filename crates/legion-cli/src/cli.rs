@@ -26,7 +26,7 @@ pub const ALL_TOGGLES: [(Toggle, &str, &str); 11] = [
 )]
 pub struct Cli {
     /// Override daemon IPC socket path (Unix) or TCP host:port (Windows).
-    /// Takes precedence over LEGION_CTL_SOCKET and the platform default.
+    /// Takes precedence over `LEGION_CTL_SOCKET` and the platform default.
     #[arg(long, global = true, value_name = "PATH")]
     pub socket: Option<String>,
 
@@ -38,7 +38,7 @@ pub struct Cli {
 pub enum Command {
     /// Show current laptop status (power mode, temps, fans, battery, dGPU, toggles, limits)
     Status {
-        /// Output raw DeviceState JSON
+        /// Output raw `DeviceState` JSON
         #[arg(long)]
         json: bool,
     },
@@ -79,7 +79,7 @@ pub enum Command {
     },
     /// Collect and display system, driver, and conflicting service diagnostics
     Diagnostics {
-        /// Output raw DiagnosticsBundle JSON
+        /// Output raw `DiagnosticsBundle` JSON
         #[arg(long)]
         json: bool,
     },
@@ -338,8 +338,7 @@ pub fn next_cycle_power_mode(current: PowerMode) -> PowerMode {
     match current {
         PowerMode::Quiet => PowerMode::Balanced,
         PowerMode::Balanced => PowerMode::Performance,
-        PowerMode::Performance => PowerMode::Quiet,
-        PowerMode::Custom => PowerMode::Quiet,
+        PowerMode::Performance | PowerMode::Custom => PowerMode::Quiet,
     }
 }
 

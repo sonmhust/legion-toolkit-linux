@@ -1,20 +1,9 @@
-import { api } from "../api";
+import { api } from "../api.ts";
 import type { DebugSimAction, DgpuPowerState, DgpuStatus, PowerSource } from "../bindings";
-import { escapeHtml } from "../humanize";
-import { store, type EventLogEntry, type StoreState } from "../store";
+import { el, mountStaticHtml } from "../dom.ts";
+import { store, type EventLogEntry, type StoreState } from "../store.ts";
 
-export class DebugView {
-  private root: HTMLElement | null = null;
-  private lastEventLogRef: EventLogEntry[] | null = null;
-  private logInitialized = false;
-  private extDisplaySimulated = false;
-
-  mount(root: HTMLElement): void {
-    this.root = root;
-    this.lastEventLogRef = null;
-    this.logInitialized = false;
-
-    root.innerHTML = `
+const DEBUG_LAYOUT_HTML = `
       <div class="debug-topbar">
         <div class="card__heading">
           <h2 class="card__title">Hardware Simulator</h2>
@@ -232,7 +221,31 @@ export class DebugView {
           <div class="event-log" data-el="event-log" role="log" aria-live="off" aria-label="Live Event Log"></div>
         </div>
       </section>
-    `;
+`;
+
+function buildEventLogRow(entry: EventLogEntry): HTMLDivElement {
+  return el(
+    "div",
+    { class: "event-log-row" },
+    el("span", { class: "event-log-time" }, `[${entry.time}]`),
+    " ",
+    el("span", { class: "event-log-kind" }, entry.kind),
+    ` ${entry.detail}`
+  );
+}
+
+export class DebugView {
+  private root: HTMLElement | null = null;
+  private lastEventLogRef: EventLogEntry[] | null = null;
+  private logInitialized = false;
+  private extDisplaySimulated = false;
+
+  mount(root: HTMLElement): void {
+    this.root = root;
+    this.lastEventLogRef = null;
+    this.logInitialized = false;
+
+    mountStaticHtml(root, DEBUG_LAYOUT_HTML);
 
     root
       .querySelector<HTMLButtonElement>('[data-action="back-automation"]')
@@ -525,14 +538,7 @@ export class DebugView {
       if (logEl) {
         const wasAtBottom =
           !this.logInitialized || logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 24;
-        logEl.innerHTML = state.eventLog
-          .map(
-            (e) =>
-              `<div class="event-log-row"><span class="event-log-time">[${escapeHtml(e.time)}]</span> <span class="event-log-kind">${escapeHtml(
-                e.kind
-              )}</span> ${escapeHtml(e.detail)}</div>`
-          )
-          .join("");
+        logEl.replaceChildren(...state.eventLog.map(buildEventLogRow));
         this.logInitialized = true;
         if (wasAtBottom) {
           logEl.scrollTop = logEl.scrollHeight;

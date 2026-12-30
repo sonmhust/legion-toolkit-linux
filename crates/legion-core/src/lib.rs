@@ -1,3 +1,6 @@
+//! Core domain models, IPC protocol types, power presets, fan curve validation,
+//! and safety policy rules shared by `legion-daemon`, `legion-cli`, and `legion-gui`.
+
 pub mod backend;
 pub mod config;
 pub mod fan_curve;

@@ -1,4 +1,4 @@
-import { api } from "../api";
+import { api } from "../api.ts";
 import type {
   AppConfig,
   AutomationAction,
@@ -13,11 +13,11 @@ import type {
   QuickAction,
   Toggle,
 } from "../bindings";
+import { el, mountStaticHtml, noteCallout, svgEl, type DomAttrs } from "../dom.ts";
 import {
   ALL_TOGGLES,
   applyCommandOutcome,
   canonicalJson,
-  escapeHtml,
   humanAutomationActionKind,
   humanAutomationTrigger,
   humanGpuMode,
@@ -30,11 +30,11 @@ import {
   triggerKindOf,
   type AutomationActionKind,
   type AutomationTriggerKind,
-} from "../humanize";
-import { store, type StoreState } from "../store";
-import { showToast } from "../toast";
+} from "../humanize.ts";
+import { store, type StoreState } from "../store.ts";
+import { showToast } from "../toast.ts";
 
-function automationComparableSlice(cfg: AppConfig) {
+export function automationComparableSlice(cfg: AppConfig) {
   return {
     allow_performance_on_battery: cfg.allow_performance_on_battery,
     allow_custom_on_low_wattage: cfg.allow_custom_on_low_wattage,
@@ -50,35 +50,45 @@ function automationComparableSlice(cfg: AppConfig) {
   };
 }
 
-function renderDisplayOrderHint(actions: AutomationAction[]): string {
-  const resIdx = actions.findIndex(
-    (a) => typeof a === "object" && a !== null && "DisplayResolution" in a
-  );
-  const hzIdx = actions.findIndex(
-    (a) => typeof a === "object" && a !== null && "DisplayRefreshRate" in a
-  );
-  const scaleIdx = actions.findIndex(
-    (a) => typeof a === "object" && a !== null && "DisplayScale" in a
-  );
+function findActionIndex(actions: AutomationAction[], key: string): number {
+  return actions.findIndex((a) => typeof a === "object" && a !== null && key in a);
+}
+
+function buildDisplayOrderHint(actions: AutomationAction[]): HTMLDivElement | null {
+  const resIdx = findActionIndex(actions, "DisplayResolution");
+  const hzIdx = findActionIndex(actions, "DisplayRefreshRate");
+  const scaleIdx = findActionIndex(actions, "DisplayScale");
   if (resIdx === -1 && hzIdx === -1 && scaleIdx === -1) {
-    return "";
+    return null;
   }
 
   const outOfOrder: string[] = [];
-  if (resIdx !== -1) {
-    if (hzIdx !== -1 && hzIdx < resIdx) {
-      outOfOrder.push("Refresh Rate");
-    }
-    if (scaleIdx !== -1 && scaleIdx < resIdx) {
-      outOfOrder.push("Display Scale");
-    }
+  if (resIdx !== -1 && hzIdx !== -1 && hzIdx < resIdx) {
+    outOfOrder.push("Refresh Rate");
+  }
+  if (resIdx !== -1 && scaleIdx !== -1 && scaleIdx < resIdx) {
+    outOfOrder.push("Display Scale");
   }
 
   if (outOfOrder.length > 0) {
-    return `<div class="note-callout note-callout--warn display-order-hint" role="alert">Recommended order: <strong>Display Resolution → Refresh Rate → Display Scale</strong>. Move <strong>${outOfOrder.join(" and ")}</strong> after Display Resolution so changing resolution doesn't overwrite it.</div>`;
+    return el(
+      "div",
+      { class: "note-callout note-callout--warn display-order-hint", role: "alert" },
+      "Recommended order: ",
+      el("strong", undefined, "Display Resolution → Refresh Rate → Display Scale"),
+      ". Move ",
+      el("strong", undefined, outOfOrder.join(" and ")),
+      " after Display Resolution so changing resolution doesn't overwrite it."
+    );
   }
 
-  return `<div class="note-callout display-order-hint">Recommended order: <strong>Display Resolution → Refresh Rate → Display Scale</strong> (changing resolution first prevents overwriting your refresh rate or scale).</div>`;
+  return el(
+    "div",
+    { class: "note-callout display-order-hint" },
+    "Recommended order: ",
+    el("strong", undefined, "Display Resolution → Refresh Rate → Display Scale"),
+    " (changing resolution first prevents overwriting your refresh rate or scale)."
+  );
 }
 
 const COMMON_RESOLUTIONS: Array<{ width: number; height: number; label: string }> = [
@@ -214,7 +224,7 @@ function cloneConfig(cfg: AppConfig): AppConfig {
   };
 }
 
-function defaultTriggerForKind(kind: AutomationTriggerKind): AutomationTrigger {
+export function defaultTriggerForKind(kind: AutomationTriggerKind): AutomationTrigger {
   switch (kind) {
     case "BatteryPercentBelow":
       return { BatteryPercentBelow: { threshold: 25 } };
@@ -236,43 +246,38 @@ function firstSupportedToggle(caps: Capabilities | null): Toggle {
   return "Conservation";
 }
 
-function defaultActionForKind(
+const DEFAULT_ACTION_FACTORIES: Record<
+  AutomationActionKind,
+  (caps: Capabilities | null, onAc: boolean) => AutomationAction
+> = {
+  PowerMode: (_caps, onAc) => ({ PowerMode: { mode: onAc ? "Balanced" : "Quiet" } }),
+  ApplyPreset: (_caps, onAc) => ({
+    ApplyPreset: { preset_id: onAc ? "Full300W" : "BatterySaver" },
+  }),
+  SetToggle: (caps) => ({ SetToggle: { toggle: firstSupportedToggle(caps), enabled: true } }),
+  DisplayBrightness: (_caps, onAc) => ({ DisplayBrightness: { percent: onAc ? 80 : 50 } }),
+  DisplayResolution: () => ({ DisplayResolution: { width: 2560, height: 1600 } }),
+  DisplayScale: (_caps, onAc) => ({ DisplayScale: { percent: onAc ? 150 : 125 } }),
+  DisplayRefreshRate: (_caps, onAc) => ({ DisplayRefreshRate: { hz: onAc ? 165 : 60 } }),
+  GpuMode: (_caps, onAc) => ({ GpuMode: { mode: onAc ? "Hybrid" : "HybridIgpuOnly" } }),
+  KeyboardLight: (_caps, onAc) => ({ KeyboardLight: { level: onAc ? "Low" : "Off" } }),
+  Delay: () => ({ Delay: { ms: 500 } }),
+  DeactivateGpu: () => "DeactivateGpu",
+  Notify: () => ({ Notify: { title: "Legion Ctl", body: "Automation step completed" } }),
+  RunCommand: () => ({
+    RunCommand: { command: "/usr/bin/notify-send", args: ["Legion Ctl"] },
+  }),
+  TurnOffDisplay: () => "TurnOffDisplay",
+  AudioMute: () => ({ AudioMute: { muted: true } }),
+};
+
+export function defaultActionForKind(
   kind: AutomationActionKind,
   caps: Capabilities | null,
   onAc = true
 ): AutomationAction {
-  switch (kind) {
-    case "PowerMode":
-      return { PowerMode: { mode: onAc ? "Balanced" : "Quiet" } };
-    case "ApplyPreset":
-      return { ApplyPreset: { preset_id: onAc ? "Full300W" : "BatterySaver" } };
-    case "SetToggle":
-      return { SetToggle: { toggle: firstSupportedToggle(caps), enabled: true } };
-    case "DisplayBrightness":
-      return { DisplayBrightness: { percent: onAc ? 80 : 50 } };
-    case "DisplayResolution":
-      return { DisplayResolution: { width: 2560, height: 1600 } };
-    case "DisplayScale":
-      return { DisplayScale: { percent: onAc ? 150 : 125 } };
-    case "DisplayRefreshRate":
-      return { DisplayRefreshRate: { hz: onAc ? 165 : 60 } };
-    case "GpuMode":
-      return { GpuMode: { mode: onAc ? "Hybrid" : "HybridIgpuOnly" } };
-    case "KeyboardLight":
-      return { KeyboardLight: { level: onAc ? "Low" : "Off" } };
-    case "Delay":
-      return { Delay: { ms: 500 } };
-    case "DeactivateGpu":
-      return "DeactivateGpu";
-    case "Notify":
-      return { Notify: { title: "Legion Ctl", body: "Automation step completed" } };
-    case "RunCommand":
-      return { RunCommand: { command: "/usr/bin/notify-send", args: ["Legion Ctl"] } };
-    case "TurnOffDisplay":
-      return "TurnOffDisplay";
-    case "AudioMute":
-      return { AudioMute: { muted: true } };
-  }
+  const factory = DEFAULT_ACTION_FACTORIES[kind] ?? DEFAULT_ACTION_FACTORIES.AudioMute;
+  return factory(caps, onAc);
 }
 
 function isAcTrigger(trigger: AutomationTrigger): boolean {
@@ -283,44 +288,131 @@ function isAcTrigger(trigger: AutomationTrigger): boolean {
   );
 }
 
-function triggerIconSvg(trigger: AutomationTrigger): string {
+function createTriggerIconSvg(trigger: AutomationTrigger): SVGSVGElement {
   const kind = triggerKindOf(trigger);
+  const svgAttrs: DomAttrs = {
+    width: 18,
+    height: 18,
+    viewBox: "0 0 24 24",
+    fill: "none",
+    "aria-hidden": "true",
+  };
   if (kind === "AcConnected" || kind === "AcFullConnected" || kind === "AcLowWattageConnected") {
-    return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M9 3v4M15 3v4M7 7h10v4a5 5 0 0 1-5 5 5 5 0 0 1-5-5V7ZM12 16v5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-    </svg>`;
+    return svgEl(
+      "svg",
+      svgAttrs,
+      svgEl("path", {
+        d: "M9 3v4M15 3v4M7 7h10v4a5 5 0 0 1-5 5 5 5 0 0 1-5-5V7ZM12 16v5",
+        stroke: "currentColor",
+        "stroke-width": "1.8",
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+      })
+    );
   }
   if (kind === "OnResume") {
-    return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M12 3v3M12 18v3M4.2 7.5l2.6 1.5M17.2 15l2.6 1.5M3 12h3M18 12h3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-      <circle cx="12" cy="12" r="3.5" stroke="currentColor" stroke-width="1.8" />
-    </svg>`;
+    return svgEl(
+      "svg",
+      svgAttrs,
+      svgEl("path", {
+        d: "M12 3v3M12 18v3M4.2 7.5l2.6 1.5M17.2 15l2.6 1.5M3 12h3M18 12h3",
+        stroke: "currentColor",
+        "stroke-width": "1.8",
+        "stroke-linecap": "round",
+      }),
+      svgEl("circle", {
+        cx: 12,
+        cy: 12,
+        r: 3.5,
+        stroke: "currentColor",
+        "stroke-width": "1.8",
+      })
+    );
   }
   if (kind === "ExternalDisplayConnected" || kind === "ExternalDisplayDisconnected") {
-    return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <rect x="3" y="4.5" width="18" height="12" rx="2" stroke="currentColor" stroke-width="1.8" />
-      <path d="M8.5 20h7M12 16.5V20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-    </svg>`;
+    return svgEl(
+      "svg",
+      svgAttrs,
+      svgEl("rect", {
+        x: 3,
+        y: 4.5,
+        width: 18,
+        height: 12,
+        rx: 2,
+        stroke: "currentColor",
+        "stroke-width": "1.8",
+      }),
+      svgEl("path", {
+        d: "M8.5 20h7M12 16.5V20",
+        stroke: "currentColor",
+        "stroke-width": "1.8",
+        "stroke-linecap": "round",
+      })
+    );
   }
   if (kind === "ProcessStarted" || kind === "ProcessStopped") {
-    return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" stroke="currentColor" stroke-width="1.8" />
-      <path d="M8 10l3 2.5L8 15M13 15h3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-    </svg>`;
+    return svgEl(
+      "svg",
+      svgAttrs,
+      svgEl("rect", {
+        x: 3.5,
+        y: 4.5,
+        width: 17,
+        height: 15,
+        rx: 2.5,
+        stroke: "currentColor",
+        "stroke-width": "1.8",
+      }),
+      svgEl("path", {
+        d: "M8 10l3 2.5L8 15M13 15h3.5",
+        stroke: "currentColor",
+        "stroke-width": "1.8",
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+      })
+    );
   }
-  return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-    <rect x="3" y="7" width="16" height="10" rx="2" stroke="currentColor" stroke-width="1.8" />
-    <path d="M21 10v4M7 10.5v3M11 10.5v3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-  </svg>`;
+  return svgEl(
+    "svg",
+    svgAttrs,
+    svgEl("rect", {
+      x: 3,
+      y: 7,
+      width: 16,
+      height: 10,
+      rx: 2,
+      stroke: "currentColor",
+      "stroke-width": "1.8",
+    }),
+    svgEl("path", {
+      d: "M21 10v4M7 10.5v3M11 10.5v3",
+      stroke: "currentColor",
+      "stroke-width": "1.8",
+      "stroke-linecap": "round",
+    })
+  );
 }
 
-function chevronSvg(): string {
-  return `<svg class="automation-rule-card__chevron" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-    <path d="M5.5 7.5L10 12l4.5-4.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
-  </svg>`;
+function createChevronSvg(): SVGSVGElement {
+  return svgEl(
+    "svg",
+    {
+      class: "automation-rule-card__chevron",
+      viewBox: "0 0 20 20",
+      fill: "none",
+      "aria-hidden": "true",
+    },
+    svgEl("path", {
+      d: "M5.5 7.5L10 12l4.5-4.5",
+      stroke: "currentColor",
+      "stroke-width": "1.7",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+    })
+  );
 }
 
-function toggleStateFromDevice(state: StoreState, toggle: Toggle): boolean {
+export function toggleStateFromDevice(state: StoreState, toggle: Toggle): boolean {
   const t = state.deviceState?.toggles;
   if (!t) return false;
   switch (toggle) {
@@ -346,24 +438,12 @@ function toggleStateFromDevice(state: StoreState, toggle: Toggle): boolean {
       return t.camera_power;
     case "LidLogoLight":
       return t.lid_logo_light;
+    default:
+      return false;
   }
 }
 
-export class AutomationView {
-  private root: HTMLElement | null = null;
-  private configDraft: AppConfig | null = null;
-  private busyToggle = false;
-  private runningRuleId: string | null = null;
-  private runningQuickActionId: string | null = null;
-  private ruleOutcomes = new Map<string, { text: string; warn: boolean }>();
-  private qaOutcomes = new Map<string, { text: string; warn: boolean }>();
-  private lastCapsKey = "";
-
-  mount(root: HTMLElement): void {
-    this.root = root;
-    this.lastCapsKey = "";
-
-    root.innerHTML = `
+const AUTOMATION_LAYOUT_HTML = `
       <section class="bento-card" aria-labelledby="auto-master-title">
         <div class="card__header">
           <div class="card__heading">
@@ -456,7 +536,501 @@ export class AutomationView {
           <div class="note-callout">Waiting for advanced settings...</div>
         </div>
       </details>
-    `;
+`;
+
+type ActionValueMutator = (
+  el: HTMLSelectElement | HTMLInputElement,
+  cur: AutomationAction,
+  caps: Capabilities | null
+) => { next: AutomationAction; rerender?: boolean };
+
+const ACTION_VALUE_MUTATORS: Record<string, ActionValueMutator> = {
+  PowerMode: (inp) => ({ next: { PowerMode: { mode: inp.value as PowerMode } }, rerender: true }),
+  ApplyPreset: (inp) => ({ next: { ApplyPreset: { preset_id: inp.value as PresetId } } }),
+  SetToggleName: (inp, cur) => ({
+    next: {
+      SetToggle: {
+        toggle: inp.value as Toggle,
+        enabled: typeof cur === "object" && "SetToggle" in cur ? cur.SetToggle.enabled : true,
+      },
+    },
+  }),
+  SetToggleEnabled: (inp, cur, caps) => ({
+    next: {
+      SetToggle: {
+        toggle:
+          typeof cur === "object" && "SetToggle" in cur
+            ? cur.SetToggle.toggle
+            : firstSupportedToggle(caps),
+        enabled: inp.value === "true",
+      },
+    },
+  }),
+  DisplayBrightness: (inp) => {
+    const val = Math.max(0, Math.min(100, Math.round(Number(inp.value) || 0)));
+    inp.value = String(val);
+    return { next: { DisplayBrightness: { percent: val } } };
+  },
+  DisplayResolution: (inp) => {
+    const [wStr, hStr] = inp.value.split("x");
+    return {
+      next: {
+        DisplayResolution: {
+          width: Math.max(1, Number(wStr) || 2560),
+          height: Math.max(1, Number(hStr) || 1600),
+        },
+      },
+    };
+  },
+  DisplayScale: (inp) => ({
+    next: { DisplayScale: { percent: Math.max(50, Math.min(300, Math.round(Number(inp.value) || 150))) } },
+  }),
+  DisplayRefreshRate: (inp) => ({
+    next: { DisplayRefreshRate: { hz: Math.max(1, Math.min(500, Math.round(Number(inp.value) || 165))) } },
+  }),
+  GpuMode: (inp) => ({ next: { GpuMode: { mode: inp.value as GpuWorkingMode } } }),
+  KeyboardLight: (inp) => ({ next: { KeyboardLight: { level: inp.value as KeyboardBacklight } } }),
+  Delay: (inp) => {
+    const ms = Math.max(0, Math.min(30000, Math.round(Number(inp.value) || 0)));
+    inp.value = String(ms);
+    return { next: { Delay: { ms } } };
+  },
+  NotifyTitle: (inp, cur) => ({
+    next: {
+      Notify: {
+        title: inp.value.trim() || "Legion Ctl",
+        body: typeof cur === "object" && "Notify" in cur ? cur.Notify.body : "",
+      },
+    },
+  }),
+  NotifyBody: (inp, cur) => ({
+    next: {
+      Notify: {
+        title: typeof cur === "object" && "Notify" in cur ? cur.Notify.title : "Legion Ctl",
+        body: inp.value,
+      },
+    },
+  }),
+  RunCommandCmd: (inp, cur) => ({
+    next: {
+      RunCommand: {
+        command: inp.value.trim(),
+        args: typeof cur === "object" && "RunCommand" in cur ? cur.RunCommand.args : [],
+      },
+    },
+  }),
+  RunCommandArgs: (inp, cur) => ({
+    next: {
+      RunCommand: {
+        command: typeof cur === "object" && "RunCommand" in cur ? cur.RunCommand.command : "",
+        args: inp.value
+          .trim()
+          .split(/\s+/)
+          .filter((s) => s.length > 0),
+      },
+    },
+  }),
+  AudioMute: (inp) => ({ next: { AudioMute: { muted: inp.value === "true" } } }),
+};
+
+function buildSelectControl(
+  baseAttrs: DomAttrs,
+  valKind: string,
+  ariaLabel: string,
+  options: Array<{ value: string | number; label: string; selected: boolean }>
+): HTMLSelectElement {
+  return el(
+    "select",
+    { ...baseAttrs, "data-action-val": valKind, "aria-label": ariaLabel },
+    ...options.map((opt) =>
+      el("option", { value: opt.value, selected: opt.selected }, opt.label)
+    )
+  );
+}
+
+type ActionControlBuilder = (
+  base: DomAttrs,
+  stepNum: number,
+  action: AutomationAction,
+  caps: Capabilities | null
+) => HTMLElement[];
+
+const ACTION_CONTROL_BUILDERS: Record<AutomationActionKind, ActionControlBuilder> = {
+  DeactivateGpu: () => [
+    el("span", { class: "badge badge--neutral" }, "Sleeps or kills zombie dGPU (skips if off)"),
+  ],
+  TurnOffDisplay: () => [el("span", { class: "badge badge--neutral" }, "Turns off display")],
+  PowerMode: (base, stepNum, action) => {
+    const mode = typeof action === "object" && "PowerMode" in action ? action.PowerMode.mode : "Balanced";
+    const modes: PowerMode[] = ["Quiet", "Balanced", "Performance", "Custom"];
+    return [
+      buildSelectControl(
+        base,
+        "PowerMode",
+        `Step ${stepNum} Power Mode`,
+        modes.map((m) => ({ value: m, label: m, selected: mode === m }))
+      ),
+    ];
+  },
+  ApplyPreset: (base, stepNum, action) => {
+    const presetId =
+      typeof action === "object" && "ApplyPreset" in action
+        ? action.ApplyPreset.preset_id
+        : "Full300W";
+    const presets: PresetId[] = ["Full300W", "C245W", "Soft170W", "C140W", "BatterySaver"];
+    return [
+      buildSelectControl(
+        base,
+        "ApplyPreset",
+        `Step ${stepNum} Preset`,
+        presets.map((p) => ({ value: p, label: humanPresetName(p), selected: presetId === p }))
+      ),
+    ];
+  },
+  SetToggle: (base, stepNum, action, caps) => {
+    const toggle =
+      typeof action === "object" && "SetToggle" in action ? action.SetToggle.toggle : "Conservation";
+    const enabled =
+      typeof action === "object" && "SetToggle" in action ? action.SetToggle.enabled : true;
+    const supported = ALL_TOGGLES.filter((t) => isToggleSupported(t, caps) || t === toggle);
+    return [
+      buildSelectControl(
+        base,
+        "SetToggleName",
+        `Step ${stepNum} Hardware Toggle`,
+        supported.map((t) => ({
+          value: t,
+          label: humanToggle(t).label,
+          selected: toggle === t,
+        }))
+      ),
+      buildSelectControl(base, "SetToggleEnabled", `Step ${stepNum} Toggle State`, [
+        { value: "true", label: "On", selected: enabled },
+        { value: "false", label: "Off", selected: !enabled },
+      ]),
+    ];
+  },
+  DisplayBrightness: (base, stepNum, action) => {
+    const percent =
+      typeof action === "object" && "DisplayBrightness" in action
+        ? action.DisplayBrightness.percent
+        : 80;
+    return [
+      el("input", {
+        ...base,
+        type: "number",
+        min: 0,
+        max: 100,
+        step: 5,
+        value: percent,
+        "data-action-val": "DisplayBrightness",
+        "aria-label": `Step ${stepNum} Brightness Percentage`,
+      }),
+      el("span", { class: "unit-label" }, "%"),
+    ];
+  },
+  DisplayResolution: (base, stepNum, action) => {
+    const res =
+      typeof action === "object" && "DisplayResolution" in action
+        ? action.DisplayResolution
+        : { width: 2560, height: 1600 };
+    const curKey = `${res.width}x${res.height}`;
+    const hasPreset = COMMON_RESOLUTIONS.some((r) => `${r.width}x${r.height}` === curKey);
+    const options = hasPreset
+      ? COMMON_RESOLUTIONS
+      : [{ width: res.width, height: res.height, label: `${res.width} x ${res.height}` }, ...COMMON_RESOLUTIONS];
+    return [
+      buildSelectControl(
+        base,
+        "DisplayResolution",
+        `Step ${stepNum} Resolution`,
+        options.map((r) => {
+          const key = `${r.width}x${r.height}`;
+          return { value: key, label: r.label, selected: curKey === key };
+        })
+      ),
+    ];
+  },
+  DisplayScale: (base, stepNum, action) => {
+    const cur =
+      typeof action === "object" && "DisplayScale" in action ? action.DisplayScale.percent : 150;
+    const options = COMMON_SCALES.includes(cur)
+      ? COMMON_SCALES
+      : [cur, ...COMMON_SCALES].sort((a, b) => a - b);
+    return [
+      buildSelectControl(
+        base,
+        "DisplayScale",
+        `Step ${stepNum} Display Scale`,
+        options.map((s) => ({ value: s, label: `${s}%`, selected: cur === s }))
+      ),
+    ];
+  },
+  DisplayRefreshRate: (base, stepNum, action) => {
+    const cur =
+      typeof action === "object" && "DisplayRefreshRate" in action
+        ? action.DisplayRefreshRate.hz
+        : 165;
+    const options = COMMON_REFRESH_RATES.includes(cur)
+      ? COMMON_REFRESH_RATES
+      : [cur, ...COMMON_REFRESH_RATES].sort((a, b) => a - b);
+    return [
+      buildSelectControl(
+        base,
+        "DisplayRefreshRate",
+        `Step ${stepNum} Refresh Rate`,
+        options.map((hz) => ({ value: hz, label: `${hz} Hz`, selected: cur === hz }))
+      ),
+    ];
+  },
+  GpuMode: (base, stepNum, action) => {
+    const mode = typeof action === "object" && "GpuMode" in action ? action.GpuMode.mode : "Hybrid";
+    const modes: GpuWorkingMode[] = ["Hybrid", "HybridIgpuOnly", "DedicatedGpu"];
+    return [
+      buildSelectControl(
+        base,
+        "GpuMode",
+        `Step ${stepNum} Graphics Mode`,
+        modes.map((m) => ({ value: m, label: humanGpuMode(m), selected: mode === m }))
+      ),
+    ];
+  },
+  KeyboardLight: (base, stepNum, action) => {
+    const level =
+      typeof action === "object" && "KeyboardLight" in action ? action.KeyboardLight.level : "Low";
+    const levels: KeyboardBacklight[] = ["Off", "Low", "High"];
+    return [
+      buildSelectControl(
+        base,
+        "KeyboardLight",
+        `Step ${stepNum} Keyboard Light`,
+        levels.map((lvl) => ({
+          value: lvl,
+          label: humanKeyboardLight(lvl),
+          selected: level === lvl,
+        }))
+      ),
+    ];
+  },
+  Delay: (base, stepNum, action) => {
+    const ms = typeof action === "object" && "Delay" in action ? action.Delay.ms : 500;
+    return [
+      el("input", {
+        ...base,
+        type: "number",
+        min: 0,
+        max: 30000,
+        step: 100,
+        value: ms,
+        "data-action-val": "Delay",
+        "aria-label": `Step ${stepNum} Delay Milliseconds`,
+      }),
+      el("span", { class: "unit-label" }, "ms"),
+    ];
+  },
+  Notify: (base, stepNum, action) => {
+    const notify =
+      typeof action === "object" && "Notify" in action
+        ? action.Notify
+        : { title: "Legion Ctl", body: "" };
+    return [
+      el(
+        "div",
+        { class: "action-inline-inputs" },
+        el("input", {
+          ...base,
+          type: "text",
+          value: notify.title,
+          placeholder: "Title",
+          "data-action-val": "NotifyTitle",
+          "aria-label": `Step ${stepNum} Notification Title`,
+        }),
+        el("input", {
+          ...base,
+          type: "text",
+          value: notify.body,
+          placeholder: "Message",
+          "data-action-val": "NotifyBody",
+          "aria-label": `Step ${stepNum} Notification Message`,
+        })
+      ),
+    ];
+  },
+  RunCommand: (base, stepNum, action) => {
+    const run =
+      typeof action === "object" && "RunCommand" in action
+        ? action.RunCommand
+        : { command: "", args: [] };
+    return [
+      el(
+        "div",
+        { class: "action-inline-inputs" },
+        el("input", {
+          ...base,
+          type: "text",
+          value: run.command,
+          placeholder: "Command path",
+          "data-action-val": "RunCommandCmd",
+          "aria-label": `Step ${stepNum} Command`,
+        }),
+        el("input", {
+          ...base,
+          type: "text",
+          value: run.args.join(" "),
+          placeholder: "Args (space-separated)",
+          "data-action-val": "RunCommandArgs",
+          "aria-label": `Step ${stepNum} Command Arguments`,
+        })
+      ),
+    ];
+  },
+  AudioMute: (base, stepNum, action) => {
+    const muted =
+      typeof action === "object" && "AudioMute" in action ? action.AudioMute.muted : true;
+    return [
+      buildSelectControl(base, "AudioMute", `Step ${stepNum} Audio Mute`, [
+        { value: "true", label: "Mute Audio", selected: muted },
+        { value: "false", label: "Unmute Audio", selected: !muted },
+      ]),
+    ];
+  },
+};
+
+function buildActionControlNodes(
+  scope: "rule" | "qa",
+  ownerIdx: number,
+  stepIdx: number,
+  action: AutomationAction,
+  caps: Capabilities | null
+): HTMLElement[] {
+  const base: DomAttrs = {
+    "data-scope": scope,
+    "data-owner-idx": ownerIdx,
+    "data-step-idx": stepIdx,
+  };
+  const { kind } = humanAutomationActionKind(action);
+  const builder = ACTION_CONTROL_BUILDERS[kind] ?? ACTION_CONTROL_BUILDERS.AudioMute;
+  return builder(base, stepIdx + 1, action, caps);
+}
+
+function buildTriggerParamNode(
+  ruleIdx: number,
+  trigger: AutomationTrigger
+): HTMLDivElement | null {
+  if (typeof trigger !== "object") return null;
+  if ("BatteryPercentBelow" in trigger || "BatteryPercentAbove" in trigger) {
+    const threshold =
+      "BatteryPercentBelow" in trigger
+        ? trigger.BatteryPercentBelow.threshold
+        : trigger.BatteryPercentAbove.threshold;
+    return el(
+      "div",
+      { class: "trigger-param" },
+      el("label", { class: "form-label", for: `rule-thresh-${ruleIdx}` }, "Threshold"),
+      el("input", {
+        id: `rule-thresh-${ruleIdx}`,
+        type: "number",
+        min: 5,
+        max: 95,
+        step: 1,
+        class: "num-input-sm",
+        "data-trigger-threshold": ruleIdx,
+        value: threshold,
+      }),
+      el("span", { class: "unit-label" }, "%")
+    );
+  }
+  if ("ProcessStarted" in trigger || "ProcessStopped" in trigger) {
+    const processName =
+      "ProcessStarted" in trigger
+        ? trigger.ProcessStarted.process_name
+        : trigger.ProcessStopped.process_name;
+    return el(
+      "div",
+      { class: "trigger-param" },
+      el("label", { class: "form-label", for: `rule-proc-${ruleIdx}` }, "App / Process"),
+      el("input", {
+        id: `rule-proc-${ruleIdx}`,
+        type: "text",
+        placeholder: "e.g. steam",
+        "data-trigger-process": ruleIdx,
+        value: processName,
+      })
+    );
+  }
+  return null;
+}
+
+function buildSettingSwitchRow(
+  id: string,
+  title: string,
+  description: string,
+  inputAttrs: DomAttrs
+): HTMLDivElement {
+  return el(
+    "div",
+    { class: "setting-row" },
+    el(
+      "div",
+      { class: "toggle-info" },
+      el("label", { class: "toggle-title", for: id }, title),
+      el("span", { class: "toggle-desc" }, description)
+    ),
+    el(
+      "label",
+      { class: "pill-switch", for: id },
+      el("input", {
+        type: "checkbox",
+        class: "pill-switch__input",
+        id,
+        ...inputAttrs,
+      }),
+      el("span", { class: "pill-switch__track", "aria-hidden": "true" }),
+      el("span", { class: "sr-only" }, title)
+    )
+  );
+}
+
+function buildNumberFormField(
+  id: string,
+  label: string,
+  dataTg: string,
+  value: number,
+  min: number,
+  max: number,
+  step: number
+): HTMLDivElement {
+  return el(
+    "div",
+    { class: "form-field" },
+    el("label", { class: "form-label", for: id }, label),
+    el("input", {
+      type: "number",
+      id,
+      min,
+      max,
+      step,
+      "data-tg": dataTg,
+      value,
+    })
+  );
+}
+
+export class AutomationView {
+  private root: HTMLElement | null = null;
+  private configDraft: AppConfig | null = null;
+  private busyToggle = false;
+  private runningRuleId: string | null = null;
+  private runningQuickActionId: string | null = null;
+  private ruleOutcomes = new Map<string, { text: string; warn: boolean }>();
+  private qaOutcomes = new Map<string, { text: string; warn: boolean }>();
+  private lastCapsKey = "";
+
+  mount(root: HTMLElement): void {
+    this.root = root;
+    this.lastCapsKey = "";
+
+    mountStaticHtml(root, AUTOMATION_LAYOUT_HTML);
 
     const masterSwitch = root.querySelector<HTMLInputElement>(
       '[data-el="automation-master-switch"]'
@@ -624,309 +1198,110 @@ export class AutomationView {
     this.renderHardwareAndAdvancedForms();
   }
 
-  private renderActionControlHtml(
-    scope: "rule" | "qa",
-    ownerIdx: number,
-    stepIdx: number,
-    action: AutomationAction
-  ): string {
-    const attrs = `data-scope="${scope}" data-owner-idx="${ownerIdx}" data-step-idx="${stepIdx}"`;
-    const caps = store.getState().capabilities;
-
-    if (action === "DeactivateGpu") {
-      return `<span class="badge badge--neutral">Sleeps or kills zombie dGPU (skips if off)</span>`;
-    }
-    if (action === "TurnOffDisplay") {
-      return `<span class="badge badge--neutral">Turns off display</span>`;
-    }
-    if ("PowerMode" in action) {
-      const modes: PowerMode[] = ["Quiet", "Balanced", "Performance", "Custom"];
-      return `
-        <select ${attrs} data-action-val="PowerMode" aria-label="Step ${stepIdx + 1} Power Mode">
-          ${modes
-            .map(
-              (m) =>
-                `<option value="${m}" ${action.PowerMode.mode === m ? "selected" : ""}>${m}</option>`
-            )
-            .join("")}
-        </select>
-      `;
-    }
-    if ("ApplyPreset" in action) {
-      const presets: PresetId[] = ["Full300W", "C245W", "Soft170W", "C140W", "BatterySaver"];
-      return `
-        <select ${attrs} data-action-val="ApplyPreset" aria-label="Step ${stepIdx + 1} Preset">
-          ${presets
-            .map(
-              (p) =>
-                `<option value="${p}" ${action.ApplyPreset.preset_id === p ? "selected" : ""}>${humanPresetName(p)}</option>`
-            )
-            .join("")}
-        </select>
-      `;
-    }
-    if ("SetToggle" in action) {
-      const currentToggle = action.SetToggle.toggle;
-      const supported = ALL_TOGGLES.filter(
-        (t) => isToggleSupported(t, caps) || t === currentToggle
-      );
-      return `
-        <select ${attrs} data-action-val="SetToggleName" aria-label="Step ${stepIdx + 1} Hardware Toggle">
-          ${supported
-            .map(
-              (t) =>
-                `<option value="${t}" ${currentToggle === t ? "selected" : ""}>${escapeHtml(humanToggle(t).label)}</option>`
-            )
-            .join("")}
-        </select>
-        <select ${attrs} data-action-val="SetToggleEnabled" aria-label="Step ${stepIdx + 1} Toggle State">
-          <option value="true" ${action.SetToggle.enabled ? "selected" : ""}>On</option>
-          <option value="false" ${!action.SetToggle.enabled ? "selected" : ""}>Off</option>
-        </select>
-      `;
-    }
-    if ("DisplayBrightness" in action) {
-      return `
-        <input
-          type="number"
-          min="0"
-          max="100"
-          step="5"
-          value="${action.DisplayBrightness.percent}"
-          ${attrs}
-          data-action-val="DisplayBrightness"
-          aria-label="Step ${stepIdx + 1} Brightness Percentage"
-        />
-        <span class="unit-label">%</span>
-      `;
-    }
-    if ("DisplayResolution" in action) {
-      const curKey = `${action.DisplayResolution.width}x${action.DisplayResolution.height}`;
-      const hasPreset = COMMON_RESOLUTIONS.some(
-        (r) => `${r.width}x${r.height}` === curKey
-      );
-      const options = hasPreset
-        ? COMMON_RESOLUTIONS
-        : [
-            {
-              width: action.DisplayResolution.width,
-              height: action.DisplayResolution.height,
-              label: `${action.DisplayResolution.width} x ${action.DisplayResolution.height}`,
-            },
-            ...COMMON_RESOLUTIONS,
-          ];
-      return `
-        <select ${attrs} data-action-val="DisplayResolution" aria-label="Step ${stepIdx + 1} Resolution">
-          ${options
-            .map((r) => {
-              const key = `${r.width}x${r.height}`;
-              return `<option value="${key}" ${curKey === key ? "selected" : ""}>${r.label}</option>`;
-            })
-            .join("")}
-        </select>
-      `;
-    }
-    if ("DisplayScale" in action) {
-      const cur = action.DisplayScale.percent;
-      const options = COMMON_SCALES.includes(cur)
-        ? COMMON_SCALES
-        : [cur, ...COMMON_SCALES].sort((a, b) => a - b);
-      return `
-        <select ${attrs} data-action-val="DisplayScale" aria-label="Step ${stepIdx + 1} Display Scale">
-          ${options
-            .map((s) => `<option value="${s}" ${cur === s ? "selected" : ""}>${s}%</option>`)
-            .join("")}
-        </select>
-      `;
-    }
-    if ("DisplayRefreshRate" in action) {
-      const cur = action.DisplayRefreshRate.hz;
-      const options = COMMON_REFRESH_RATES.includes(cur)
-        ? COMMON_REFRESH_RATES
-        : [cur, ...COMMON_REFRESH_RATES].sort((a, b) => a - b);
-      return `
-        <select ${attrs} data-action-val="DisplayRefreshRate" aria-label="Step ${stepIdx + 1} Refresh Rate">
-          ${options
-            .map((hz) => `<option value="${hz}" ${cur === hz ? "selected" : ""}>${hz} Hz</option>`)
-            .join("")}
-        </select>
-      `;
-    }
-    if ("GpuMode" in action) {
-      const modes: GpuWorkingMode[] = ["Hybrid", "HybridIgpuOnly", "DedicatedGpu"];
-      return `
-        <select ${attrs} data-action-val="GpuMode" aria-label="Step ${stepIdx + 1} Graphics Mode">
-          ${modes
-            .map(
-              (m) =>
-                `<option value="${m}" ${action.GpuMode.mode === m ? "selected" : ""}>${humanGpuMode(m)}</option>`
-            )
-            .join("")}
-        </select>
-      `;
-    }
-    if ("KeyboardLight" in action) {
-      const levels: KeyboardBacklight[] = ["Off", "Low", "High"];
-      return `
-        <select ${attrs} data-action-val="KeyboardLight" aria-label="Step ${stepIdx + 1} Keyboard Light">
-          ${levels
-            .map(
-              (lvl) =>
-                `<option value="${lvl}" ${action.KeyboardLight.level === lvl ? "selected" : ""}>${humanKeyboardLight(lvl)}</option>`
-            )
-            .join("")}
-        </select>
-      `;
-    }
-    if ("Delay" in action) {
-      return `
-        <input
-          type="number"
-          min="0"
-          max="30000"
-          step="100"
-          value="${action.Delay.ms}"
-          ${attrs}
-          data-action-val="Delay"
-          aria-label="Step ${stepIdx + 1} Delay Milliseconds"
-        />
-        <span class="unit-label">ms</span>
-      `;
-    }
-    if ("Notify" in action) {
-      return `
-        <div class="action-inline-inputs">
-          <input
-            type="text"
-            value="${escapeHtml(action.Notify.title)}"
-            placeholder="Title"
-            ${attrs}
-            data-action-val="NotifyTitle"
-            aria-label="Step ${stepIdx + 1} Notification Title"
-          />
-          <input
-            type="text"
-            value="${escapeHtml(action.Notify.body)}"
-            placeholder="Message"
-            ${attrs}
-            data-action-val="NotifyBody"
-            aria-label="Step ${stepIdx + 1} Notification Message"
-          />
-        </div>
-      `;
-    }
-    if ("RunCommand" in action) {
-      return `
-        <div class="action-inline-inputs">
-          <input
-            type="text"
-            value="${escapeHtml(action.RunCommand.command)}"
-            placeholder="Command path"
-            ${attrs}
-            data-action-val="RunCommandCmd"
-            aria-label="Step ${stepIdx + 1} Command"
-          />
-          <input
-            type="text"
-            value="${escapeHtml(action.RunCommand.args.join(" "))}"
-            placeholder="Args (space-separated)"
-            ${attrs}
-            data-action-val="RunCommandArgs"
-            aria-label="Step ${stepIdx + 1} Command Arguments"
-          />
-        </div>
-      `;
-    }
-    return `
-      <select ${attrs} data-action-val="AudioMute" aria-label="Step ${stepIdx + 1} Audio Mute">
-        <option value="true" ${action.AudioMute.muted ? "selected" : ""}>Mute Audio</option>
-        <option value="false" ${!action.AudioMute.muted ? "selected" : ""}>Unmute Audio</option>
-      </select>
-    `;
-  }
-
-  private renderStepsListHtml(
+  private buildStepsListNodes(
     scope: "rule" | "qa",
     ownerIdx: number,
     actions: AutomationAction[],
     batteryTrigger = false
-  ): string {
+  ): HTMLElement[] {
     const stepCount = actions.length;
     if (stepCount === 0) {
-      return `<div class="note-callout">No actions in this sequence yet. Click + Add Action to add one.</div>`;
+      return [
+        noteCallout("No actions in this sequence yet. Click + Add Action to add one."),
+      ];
     }
-    return actions
-      .map((action, stepIdx) => {
-        const info = humanAutomationActionKind(action);
-        const customOnBattery =
-          batteryTrigger &&
-          typeof action === "object" &&
-          "PowerMode" in action &&
-          action.PowerMode.mode === "Custom";
-        return `
-          <div class="automation-step-row">
-            <div class="automation-step-row__main">
-              <span class="automation-step-row__index">${stepIdx + 1}</span>
-              <div class="automation-step-row__copy">
-                <select
-                  class="automation-step-row__kind-select"
-                  data-scope="${scope}"
-                  data-owner-idx="${ownerIdx}"
-                  data-step-idx="${stepIdx}"
-                  data-action-kind
-                  aria-label="Step ${stepIdx + 1} action type"
-                >
-                  ${ALL_ACTION_KINDS.map(
-                    (k) =>
-                      `<option value="${k.kind}" ${k.kind === info.kind ? "selected" : ""}>${k.label}</option>`
-                  ).join("")}
-                </select>
-                <span class="automation-step-row__desc">${escapeHtml(info.description)}</span>
-                ${
-                  customOnBattery
-                    ? `<span class="automation-step-row__note">Custom mode stays locked on battery to protect firmware, so this step will be skipped.</span>`
-                    : ""
-                }
-              </div>
-            </div>
+    const caps = store.getState().capabilities;
+    return actions.map((action, stepIdx) => {
+      const info = humanAutomationActionKind(action);
+      const customOnBattery =
+        batteryTrigger &&
+        typeof action === "object" &&
+        "PowerMode" in action &&
+        action.PowerMode.mode === "Custom";
 
-            <div class="automation-step-row__controls">
-              ${this.renderActionControlHtml(scope, ownerIdx, stepIdx, action)}
-              <button
-                type="button"
-                class="btn btn-sm"
-                data-move-step="up"
-                data-scope="${scope}"
-                data-owner-idx="${ownerIdx}"
-                data-step-idx="${stepIdx}"
-                aria-label="Move step ${stepIdx + 1} up"
-                ${stepIdx === 0 ? "disabled" : ""}
-              >Up</button>
-              <button
-                type="button"
-                class="btn btn-sm"
-                data-move-step="down"
-                data-scope="${scope}"
-                data-owner-idx="${ownerIdx}"
-                data-step-idx="${stepIdx}"
-                aria-label="Move step ${stepIdx + 1} down"
-                ${stepIdx === stepCount - 1 ? "disabled" : ""}
-              >Down</button>
-              <button
-                type="button"
-                class="btn btn-ghost automation-step-row__remove"
-                data-remove-step
-                data-scope="${scope}"
-                data-owner-idx="${ownerIdx}"
-                data-step-idx="${stepIdx}"
-                aria-label="Remove step ${stepIdx + 1}"
-                title="Remove step"
-              >&times;</button>
-            </div>
-          </div>
-        `;
-      })
-      .join("");
+      return el(
+        "div",
+        { class: "automation-step-row" },
+        el(
+          "div",
+          { class: "automation-step-row__main" },
+          el("span", { class: "automation-step-row__index" }, stepIdx + 1),
+          el(
+            "div",
+            { class: "automation-step-row__copy" },
+            el(
+              "select",
+              {
+                class: "automation-step-row__kind-select",
+                "data-scope": scope,
+                "data-owner-idx": ownerIdx,
+                "data-step-idx": stepIdx,
+                "data-action-kind": "",
+                "aria-label": `Step ${stepIdx + 1} action type`,
+              },
+              ...ALL_ACTION_KINDS.map((k) =>
+                el("option", { value: k.kind, selected: k.kind === info.kind }, k.label)
+              )
+            ),
+            el("span", { class: "automation-step-row__desc" }, info.description),
+            customOnBattery
+              ? el(
+                  "span",
+                  { class: "automation-step-row__note" },
+                  "Custom mode stays locked on battery to protect firmware, so this step will be skipped."
+                )
+              : null
+          )
+        ),
+        el(
+          "div",
+          { class: "automation-step-row__controls" },
+          ...buildActionControlNodes(scope, ownerIdx, stepIdx, action, caps),
+          el(
+            "button",
+            {
+              type: "button",
+              class: "btn btn-sm",
+              "data-move-step": "up",
+              "data-scope": scope,
+              "data-owner-idx": ownerIdx,
+              "data-step-idx": stepIdx,
+              "aria-label": `Move step ${stepIdx + 1} up`,
+              disabled: stepIdx === 0,
+            },
+            "Up"
+          ),
+          el(
+            "button",
+            {
+              type: "button",
+              class: "btn btn-sm",
+              "data-move-step": "down",
+              "data-scope": scope,
+              "data-owner-idx": ownerIdx,
+              "data-step-idx": stepIdx,
+              "aria-label": `Move step ${stepIdx + 1} down`,
+              disabled: stepIdx === stepCount - 1,
+            },
+            "Down"
+          ),
+          el(
+            "button",
+            {
+              type: "button",
+              class: "btn btn-ghost automation-step-row__remove",
+              "data-remove-step": "",
+              "data-scope": scope,
+              "data-owner-idx": ownerIdx,
+              "data-step-idx": stepIdx,
+              "aria-label": `Remove step ${stepIdx + 1}`,
+              title: "Remove step",
+            },
+            "\u00D7"
+          )
+        )
+      );
+    });
   }
 
   private wireStepEvents(container: HTMLElement, scope: "rule" | "qa"): void {
@@ -962,72 +1337,18 @@ export class AutomationView {
       });
     });
 
-    container.querySelectorAll<HTMLSelectElement | HTMLInputElement>("[data-action-val]").forEach((el) => {
-      el.addEventListener("change", () => {
-        const ownerIdx = Number(el.dataset.ownerIdx);
-        const stepIdx = Number(el.dataset.stepIdx);
+    container.querySelectorAll<HTMLSelectElement | HTMLInputElement>("[data-action-val]").forEach((inp) => {
+      inp.addEventListener("change", () => {
+        const ownerIdx = Number(inp.dataset.ownerIdx);
+        const stepIdx = Number(inp.dataset.stepIdx);
         const actions = getActions(ownerIdx);
         if (!actions || !actions[stepIdx]) return;
-        const cur = actions[stepIdx];
-        const valKind = el.dataset.actionVal ?? "";
-
-        if (valKind === "PowerMode") {
-          actions[stepIdx] = { PowerMode: { mode: el.value as PowerMode } };
+        const mutator = ACTION_VALUE_MUTATORS[inp.dataset.actionVal ?? ""];
+        if (!mutator) return;
+        const result = mutator(inp, actions[stepIdx], store.getState().capabilities);
+        actions[stepIdx] = result.next;
+        if (result.rerender) {
           rerender();
-        } else if (valKind === "ApplyPreset") {
-          actions[stepIdx] = { ApplyPreset: { preset_id: el.value as PresetId } };
-        } else if (valKind === "SetToggleName") {
-          const enabled =
-            typeof cur === "object" && "SetToggle" in cur ? cur.SetToggle.enabled : true;
-          actions[stepIdx] = { SetToggle: { toggle: el.value as Toggle, enabled } };
-        } else if (valKind === "SetToggleEnabled") {
-          const toggle =
-            typeof cur === "object" && "SetToggle" in cur
-              ? cur.SetToggle.toggle
-              : firstSupportedToggle(store.getState().capabilities);
-          actions[stepIdx] = { SetToggle: { toggle, enabled: el.value === "true" } };
-        } else if (valKind === "DisplayBrightness") {
-          const val = Math.max(0, Math.min(100, Math.round(Number(el.value) || 0)));
-          el.value = String(val);
-          actions[stepIdx] = { DisplayBrightness: { percent: val } };
-        } else if (valKind === "DisplayResolution") {
-          const [wStr, hStr] = el.value.split("x");
-          const width = Math.max(1, Number(wStr) || 2560);
-          const height = Math.max(1, Number(hStr) || 1600);
-          actions[stepIdx] = { DisplayResolution: { width, height } };
-        } else if (valKind === "DisplayScale") {
-          const percent = Math.max(50, Math.min(300, Math.round(Number(el.value) || 150)));
-          actions[stepIdx] = { DisplayScale: { percent } };
-        } else if (valKind === "DisplayRefreshRate") {
-          const hz = Math.max(1, Math.min(500, Math.round(Number(el.value) || 165)));
-          actions[stepIdx] = { DisplayRefreshRate: { hz } };
-        } else if (valKind === "GpuMode") {
-          actions[stepIdx] = { GpuMode: { mode: el.value as GpuWorkingMode } };
-        } else if (valKind === "KeyboardLight") {
-          actions[stepIdx] = { KeyboardLight: { level: el.value as KeyboardBacklight } };
-        } else if (valKind === "Delay") {
-          const ms = Math.max(0, Math.min(30000, Math.round(Number(el.value) || 0)));
-          el.value = String(ms);
-          actions[stepIdx] = { Delay: { ms } };
-        } else if (valKind === "NotifyTitle") {
-          const body = typeof cur === "object" && "Notify" in cur ? cur.Notify.body : "";
-          actions[stepIdx] = { Notify: { title: el.value.trim() || "Legion Ctl", body } };
-        } else if (valKind === "NotifyBody") {
-          const title = typeof cur === "object" && "Notify" in cur ? cur.Notify.title : "Legion Ctl";
-          actions[stepIdx] = { Notify: { title, body: el.value } };
-        } else if (valKind === "RunCommandCmd") {
-          const args = typeof cur === "object" && "RunCommand" in cur ? cur.RunCommand.args : [];
-          actions[stepIdx] = { RunCommand: { command: el.value.trim(), args } };
-        } else if (valKind === "RunCommandArgs") {
-          const command =
-            typeof cur === "object" && "RunCommand" in cur ? cur.RunCommand.command : "";
-          const args = el.value
-            .trim()
-            .split(/\s+/)
-            .filter((s) => s.length > 0);
-          actions[stepIdx] = { RunCommand: { command, args } };
-        } else if (valKind === "AudioMute") {
-          actions[stepIdx] = { AudioMute: { muted: el.value === "true" } };
         }
         this.syncDirtyIndicator();
       });
@@ -1061,74 +1382,6 @@ export class AutomationView {
     });
   }
 
-  private renderTriggerParamHtml(ruleIdx: number, trigger: AutomationTrigger): string {
-    if (typeof trigger === "object" && "BatteryPercentBelow" in trigger) {
-      return `
-        <div class="trigger-param">
-          <label class="form-label" for="rule-thresh-${ruleIdx}">Threshold</label>
-          <input
-            id="rule-thresh-${ruleIdx}"
-            type="number"
-            min="5"
-            max="95"
-            step="1"
-            class="num-input-sm"
-            data-trigger-threshold="${ruleIdx}"
-            value="${trigger.BatteryPercentBelow.threshold}"
-          />
-          <span class="unit-label">%</span>
-        </div>
-      `;
-    }
-    if (typeof trigger === "object" && "BatteryPercentAbove" in trigger) {
-      return `
-        <div class="trigger-param">
-          <label class="form-label" for="rule-thresh-${ruleIdx}">Threshold</label>
-          <input
-            id="rule-thresh-${ruleIdx}"
-            type="number"
-            min="5"
-            max="95"
-            step="1"
-            class="num-input-sm"
-            data-trigger-threshold="${ruleIdx}"
-            value="${trigger.BatteryPercentAbove.threshold}"
-          />
-          <span class="unit-label">%</span>
-        </div>
-      `;
-    }
-    if (typeof trigger === "object" && "ProcessStarted" in trigger) {
-      return `
-        <div class="trigger-param">
-          <label class="form-label" for="rule-proc-${ruleIdx}">App / Process</label>
-          <input
-            id="rule-proc-${ruleIdx}"
-            type="text"
-            placeholder="e.g. steam"
-            data-trigger-process="${ruleIdx}"
-            value="${escapeHtml(trigger.ProcessStarted.process_name)}"
-          />
-        </div>
-      `;
-    }
-    if (typeof trigger === "object" && "ProcessStopped" in trigger) {
-      return `
-        <div class="trigger-param">
-          <label class="form-label" for="rule-proc-${ruleIdx}">App / Process</label>
-          <input
-            id="rule-proc-${ruleIdx}"
-            type="text"
-            placeholder="e.g. steam"
-            data-trigger-process="${ruleIdx}"
-            value="${escapeHtml(trigger.ProcessStopped.process_name)}"
-          />
-        </div>
-      `;
-    }
-    return "";
-  }
-
   private renderRuleCards(): void {
     if (!this.root) return;
     const wrap = this.root.querySelector<HTMLElement>('[data-el="automation-rules-wrap"]');
@@ -1136,123 +1389,167 @@ export class AutomationView {
 
     const cfg = this.configDraft;
     if (!cfg) {
-      wrap.innerHTML = `<div class="note-callout">Waiting for automation rules...</div>`;
+      wrap.replaceChildren(noteCallout("Waiting for automation rules..."));
       return;
     }
 
     const openStates = new Map<string, boolean>();
-    wrap.querySelectorAll<HTMLDetailsElement>("[data-rule-card]").forEach((el) => {
-      if (el.dataset.ruleCard) {
-        openStates.set(el.dataset.ruleCard, el.open);
+    wrap.querySelectorAll<HTMLDetailsElement>("[data-rule-card]").forEach((details) => {
+      if (details.dataset.ruleCard) {
+        openStates.set(details.dataset.ruleCard, details.open);
       }
     });
 
     const connected = store.getState().connected;
     if (cfg.automation.rules.length === 0) {
-      wrap.innerHTML = `<div class="note-callout">No automation rules yet. Click + Add Rule to create one.</div>`;
+      wrap.replaceChildren(
+        noteCallout("No automation rules yet. Click + Add Rule to create one.")
+      );
       return;
     }
 
-    wrap.innerHTML = cfg.automation.rules
-      .map((rule, ruleIdx) => {
-        const isOpen = openStates.get(rule.id) ?? ruleIdx < 2;
-        const stepCount = rule.actions.length;
-        const outcome = this.ruleOutcomes.get(rule.id);
-        const tKind = triggerKindOf(rule.trigger);
+    const cards = cfg.automation.rules.map((rule, ruleIdx) => {
+      const isOpen = openStates.get(rule.id) ?? ruleIdx < 2;
+      const stepCount = rule.actions.length;
+      const outcome = this.ruleOutcomes.get(rule.id);
+      const tKind = triggerKindOf(rule.trigger);
+      const triggerTitle = humanAutomationTrigger(rule.trigger);
 
-        return `
-        <details class="automation-rule-card" data-rule-card="${escapeHtml(rule.id)}" ${isOpen ? "open" : ""}>
-          <summary class="automation-rule-card__summary">
-            <div class="automation-rule-card__title-wrap">
-              <span class="automation-rule-card__icon">${triggerIconSvg(rule.trigger)}</span>
-              <div class="card__heading">
-                <span class="card__title">${escapeHtml(humanAutomationTrigger(rule.trigger))}</span>
-                <span class="card__subtitle tabular">${stepCount} step${stepCount === 1 ? "" : "s"}</span>
-              </div>
-            </div>
-            <div class="automation-rule-card__meta">
-              <label class="pill-switch" data-rule-switch-wrap>
-                <input
-                  type="checkbox"
-                  class="pill-switch__input"
-                  data-rule-enabled="${ruleIdx}"
-                  ${rule.enabled ? "checked" : ""}
-                  aria-label="Enable ${escapeHtml(humanAutomationTrigger(rule.trigger))}"
-                />
-                <span class="pill-switch__track" aria-hidden="true"></span>
-                <span class="pill-switch__label">${rule.enabled ? "Enabled" : "Paused"}</span>
-              </label>
-              ${chevronSvg()}
-            </div>
-          </summary>
+      return el(
+        "details",
+        { class: "automation-rule-card", "data-rule-card": rule.id, open: isOpen },
+        el(
+          "summary",
+          { class: "automation-rule-card__summary" },
+          el(
+            "div",
+            { class: "automation-rule-card__title-wrap" },
+            el("span", { class: "automation-rule-card__icon" }, createTriggerIconSvg(rule.trigger)),
+            el(
+              "div",
+              { class: "card__heading" },
+              el("span", { class: "card__title" }, triggerTitle),
+              el(
+                "span",
+                { class: "card__subtitle tabular" },
+                `${stepCount} step${stepCount === 1 ? "" : "s"}`
+              )
+            )
+          ),
+          el(
+            "div",
+            { class: "automation-rule-card__meta" },
+            el(
+              "label",
+              { class: "pill-switch", "data-rule-switch-wrap": "" },
+              el("input", {
+                type: "checkbox",
+                class: "pill-switch__input",
+                "data-rule-enabled": ruleIdx,
+                checked: rule.enabled,
+                "aria-label": `Enable ${triggerTitle}`,
+              }),
+              el("span", { class: "pill-switch__track", "aria-hidden": "true" }),
+              el("span", { class: "pill-switch__label" }, rule.enabled ? "Enabled" : "Paused")
+            ),
+            createChevronSvg()
+          )
+        ),
+        el(
+          "div",
+          { class: "automation-rule-card__body" },
+          el(
+            "div",
+            { class: "trigger-editor" },
+            el(
+              "div",
+              { class: "trigger-editor__select-wrap" },
+              el("label", { class: "form-label", for: `rule-trigger-${ruleIdx}` }, "Trigger"),
+              el(
+                "select",
+                { id: `rule-trigger-${ruleIdx}`, "data-rule-trigger": ruleIdx },
+                ...ALL_TRIGGER_KINDS.map((k) =>
+                  el("option", { value: k, selected: k === tKind }, humanTriggerKindLabel(k))
+                )
+              )
+            ),
+            buildTriggerParamNode(ruleIdx, rule.trigger)
+          ),
+          el(
+            "div",
+            { class: "automation-steps" },
+            ...this.buildStepsListNodes(
+              "rule",
+              ruleIdx,
+              rule.actions,
+              rule.trigger === "BatteryDisconnected"
+            )
+          ),
+          buildDisplayOrderHint(rule.actions),
+          outcome
+            ? el(
+                "div",
+                {
+                  class: outcome.warn
+                    ? "automation-outcome automation-outcome--warn"
+                    : "automation-outcome",
+                  role: "status",
+                  "aria-live": "polite",
+                },
+                outcome.text
+              )
+            : null,
+          el(
+            "div",
+            { class: "automation-rule-footer" },
+            el(
+              "div",
+              { class: "automation-rule-footer__toggles" },
+              el(
+                "label",
+                { class: "automation-checkbox-label" },
+                el("input", {
+                  type: "checkbox",
+                  "data-rule-startup": ruleIdx,
+                  checked: rule.run_on_startup,
+                }),
+                el("span", undefined, "Run on startup")
+              )
+            ),
+            el(
+              "div",
+              { class: "automation-rule-footer__actions" },
+              el(
+                "button",
+                { type: "button", class: "btn btn-sm btn-ghost", "data-delete-rule": ruleIdx },
+                "Delete Rule"
+              ),
+              el(
+                "button",
+                {
+                  type: "button",
+                  class: "btn btn-sm",
+                  "data-run-rule": rule.id,
+                  disabled: !connected || this.runningRuleId === rule.id,
+                },
+                "Run Now"
+              ),
+              el(
+                "button",
+                {
+                  type: "button",
+                  class: "btn btn-sm btn-charcoal",
+                  "data-add-action": ruleIdx,
+                },
+                "+ Add Action"
+              )
+            )
+          )
+        )
+      );
+    });
 
-          <div class="automation-rule-card__body">
-            <div class="trigger-editor">
-              <div class="trigger-editor__select-wrap">
-                <label class="form-label" for="rule-trigger-${ruleIdx}">Trigger</label>
-                <select id="rule-trigger-${ruleIdx}" data-rule-trigger="${ruleIdx}">
-                  ${ALL_TRIGGER_KINDS.map(
-                    (k) =>
-                      `<option value="${k}" ${k === tKind ? "selected" : ""}>${escapeHtml(humanTriggerKindLabel(k))}</option>`
-                  ).join("")}
-                </select>
-              </div>
-              ${this.renderTriggerParamHtml(ruleIdx, rule.trigger)}
-            </div>
-
-            <div class="automation-steps">
-              ${this.renderStepsListHtml(
-                "rule",
-                ruleIdx,
-                rule.actions,
-                rule.trigger === "BatteryDisconnected"
-              )}
-            </div>
-
-            ${renderDisplayOrderHint(rule.actions)}
-
-            ${
-              outcome
-                ? `<div class="automation-outcome ${outcome.warn ? "automation-outcome--warn" : ""}" role="status" aria-live="polite">${escapeHtml(outcome.text)}</div>`
-                : ""
-            }
-
-            <div class="automation-rule-footer">
-              <div class="automation-rule-footer__toggles">
-                <label class="automation-checkbox-label">
-                  <input
-                    type="checkbox"
-                    data-rule-startup="${ruleIdx}"
-                    ${rule.run_on_startup ? "checked" : ""}
-                  />
-                  <span>Run on startup</span>
-                </label>
-              </div>
-
-              <div class="automation-rule-footer__actions">
-                <button
-                  type="button"
-                  class="btn btn-sm btn-ghost"
-                  data-delete-rule="${ruleIdx}"
-                >Delete Rule</button>
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  data-run-rule="${escapeHtml(rule.id)}"
-                  ${!connected || this.runningRuleId === rule.id ? "disabled" : ""}
-                >Run Now</button>
-                <button
-                  type="button"
-                  class="btn btn-sm btn-charcoal"
-                  data-add-action="${ruleIdx}"
-                >+ Add Action</button>
-              </div>
-            </div>
-          </div>
-        </details>
-      `;
-      })
-      .join("");
+    wrap.replaceChildren(...cards);
 
     wrap.querySelectorAll<HTMLElement>("[data-rule-switch-wrap]").forEach((sw) => {
       sw.addEventListener("click", (ev) => {
@@ -1379,90 +1676,128 @@ export class AutomationView {
 
     const cfg = this.configDraft;
     if (!cfg) {
-      wrap.innerHTML = `<div class="note-callout">Waiting for quick actions...</div>`;
+      wrap.replaceChildren(noteCallout("Waiting for quick actions..."));
       return;
     }
 
     const openStates = new Map<string, boolean>();
-    wrap.querySelectorAll<HTMLDetailsElement>("[data-qa-card]").forEach((el) => {
-      if (el.dataset.qaCard) {
-        openStates.set(el.dataset.qaCard, el.open);
+    wrap.querySelectorAll<HTMLDetailsElement>("[data-qa-card]").forEach((details) => {
+      if (details.dataset.qaCard) {
+        openStates.set(details.dataset.qaCard, details.open);
       }
     });
 
     const connected = store.getState().connected;
     if (cfg.quick_actions.length === 0) {
-      wrap.innerHTML = `<div class="note-callout">No quick actions yet. Click + Add Quick Action to create a reusable one-click pipeline.</div>`;
+      wrap.replaceChildren(
+        noteCallout(
+          "No quick actions yet. Click + Add Quick Action to create a reusable one-click pipeline."
+        )
+      );
       return;
     }
 
-    wrap.innerHTML = cfg.quick_actions
-      .map((qa, qaIdx) => {
-        const isOpen = openStates.get(qa.id) ?? false;
-        const stepCount = qa.actions.length;
-        const outcome = this.qaOutcomes.get(qa.id);
+    const cards = cfg.quick_actions.map((qa, qaIdx) => {
+      const isOpen = openStates.get(qa.id) ?? false;
+      const stepCount = qa.actions.length;
+      const outcome = this.qaOutcomes.get(qa.id);
 
-        return `
-        <details class="qa-card" data-qa-card="${escapeHtml(qa.id)}" ${isOpen ? "open" : ""}>
-          <summary class="qa-card__summary">
-            <div class="qa-card__title-wrap">
-              <span class="card__title">${escapeHtml(qa.name)}</span>
-              <span class="badge badge--neutral tabular">${stepCount} step${stepCount === 1 ? "" : "s"}</span>
-            </div>
-            <div class="qa-card__meta" data-qa-meta-stop>
-              <button
-                type="button"
-                class="btn btn-sm btn-charcoal"
-                data-run-qa="${escapeHtml(qa.id)}"
-                ${!connected || this.runningQuickActionId === qa.id ? "disabled" : ""}
-              >Run</button>
-              ${chevronSvg()}
-            </div>
-          </summary>
+      return el(
+        "details",
+        { class: "qa-card", "data-qa-card": qa.id, open: isOpen },
+        el(
+          "summary",
+          { class: "qa-card__summary" },
+          el(
+            "div",
+            { class: "qa-card__title-wrap" },
+            el("span", { class: "card__title" }, qa.name),
+            el(
+              "span",
+              { class: "badge badge--neutral tabular" },
+              `${stepCount} step${stepCount === 1 ? "" : "s"}`
+            )
+          ),
+          el(
+            "div",
+            { class: "qa-card__meta", "data-qa-meta-stop": "" },
+            el(
+              "button",
+              {
+                type: "button",
+                class: "btn btn-sm btn-charcoal",
+                "data-run-qa": qa.id,
+                disabled: !connected || this.runningQuickActionId === qa.id,
+              },
+              "Run"
+            ),
+            createChevronSvg()
+          )
+        ),
+        el(
+          "div",
+          { class: "qa-card__body" },
+          el(
+            "div",
+            { class: "trigger-editor" },
+            el(
+              "div",
+              { class: "trigger-param" },
+              el("label", { class: "form-label", for: `qa-name-${qaIdx}` }, "Name"),
+              el("input", {
+                id: `qa-name-${qaIdx}`,
+                type: "text",
+                "data-qa-name": qaIdx,
+                value: qa.name,
+              })
+            )
+          ),
+          el(
+            "div",
+            { class: "automation-steps" },
+            ...this.buildStepsListNodes("qa", qaIdx, qa.actions, false)
+          ),
+          outcome
+            ? el(
+                "div",
+                {
+                  class: outcome.warn
+                    ? "automation-outcome automation-outcome--warn"
+                    : "automation-outcome",
+                  role: "status",
+                  "aria-live": "polite",
+                },
+                outcome.text
+              )
+            : null,
+          el(
+            "div",
+            { class: "automation-rule-footer" },
+            el("div", { class: "automation-rule-footer__toggles" }),
+            el(
+              "div",
+              { class: "automation-rule-footer__actions" },
+              el(
+                "button",
+                { type: "button", class: "btn btn-sm btn-ghost", "data-delete-qa": qaIdx },
+                "Delete"
+              ),
+              el(
+                "button",
+                {
+                  type: "button",
+                  class: "btn btn-sm btn-charcoal",
+                  "data-add-qa-action": qaIdx,
+                },
+                "+ Add Step"
+              )
+            )
+          )
+        )
+      );
+    });
 
-          <div class="qa-card__body">
-            <div class="trigger-editor">
-              <div class="trigger-param">
-                <label class="form-label" for="qa-name-${qaIdx}">Name</label>
-                <input
-                  id="qa-name-${qaIdx}"
-                  type="text"
-                  data-qa-name="${qaIdx}"
-                  value="${escapeHtml(qa.name)}"
-                />
-              </div>
-            </div>
-
-            <div class="automation-steps">
-              ${this.renderStepsListHtml("qa", qaIdx, qa.actions, false)}
-            </div>
-
-            ${
-              outcome
-                ? `<div class="automation-outcome ${outcome.warn ? "automation-outcome--warn" : ""}" role="status" aria-live="polite">${escapeHtml(outcome.text)}</div>`
-                : ""
-            }
-
-            <div class="automation-rule-footer">
-              <div class="automation-rule-footer__toggles"></div>
-              <div class="automation-rule-footer__actions">
-                <button
-                  type="button"
-                  class="btn btn-sm btn-ghost"
-                  data-delete-qa="${qaIdx}"
-                >Delete</button>
-                <button
-                  type="button"
-                  class="btn btn-sm btn-charcoal"
-                  data-add-qa-action="${qaIdx}"
-                >+ Add Step</button>
-              </div>
-            </div>
-          </div>
-        </details>
-      `;
-      })
-      .join("");
+    wrap.replaceChildren(...cards);
 
     wrap.querySelectorAll<HTMLElement>("[data-qa-meta-stop]").forEach((el) => {
       el.addEventListener("click", (ev) => {
@@ -1528,8 +1863,8 @@ export class AutomationView {
 
     const cfg = this.configDraft;
     if (!cfg) {
-      everydayWrap.innerHTML = `<div class="note-callout">Waiting for hardware settings...</div>`;
-      advancedWrap.innerHTML = `<div class="note-callout">Waiting for advanced settings...</div>`;
+      everydayWrap.replaceChildren(noteCallout("Waiting for hardware settings..."));
+      advancedWrap.replaceChildren(noteCallout("Waiting for advanced settings..."));
       return;
     }
 
@@ -1541,194 +1876,195 @@ export class AutomationView {
       caps ? isToggleSupported(t, caps) : t === "FnLock" || t === "UsbAlwaysOn"
     );
 
-    const hwRowsHtml = supportedToggles
-      .map((toggle) => {
-        const info = humanToggle(toggle);
-        const on = toggleStateFromDevice(state, toggle);
-        const id = `hw-toggle-${toggle.toLowerCase()}`;
-        return `
-        <div class="setting-row">
-          <div class="toggle-info">
-            <label class="toggle-title" for="${id}">${escapeHtml(info.label)}</label>
-            <span class="toggle-desc">${escapeHtml(info.description)}</span>
-          </div>
-          <label class="pill-switch" for="${id}">
-            <input type="checkbox" class="pill-switch__input" id="${id}" data-hw-toggle="${toggle}" ${on ? "checked" : ""} ${!connected ? "disabled" : ""} />
-            <span class="pill-switch__track" aria-hidden="true"></span>
-            <span class="sr-only">${escapeHtml(info.label)}</span>
-          </label>
-        </div>`;
-      })
-      .join("");
+    const hwRows = supportedToggles.map((toggle) => {
+      const info = humanToggle(toggle);
+      const on = toggleStateFromDevice(state, toggle);
+      const id = `hw-toggle-${toggle.toLowerCase()}`;
+      return buildSettingSwitchRow(id, info.label, info.description, {
+        "data-hw-toggle": toggle,
+        checked: on,
+        disabled: !connected,
+      });
+    });
 
     const n = cfg.notifications;
+    const notifItems: Array<{ key: keyof NotificationConfig; label: string }> = [
+      { key: "on_power_mode", label: "Power mode changes" },
+      { key: "on_charger", label: "Charger & low-wattage alerts" },
+      { key: "on_thermal_guard", label: "Cooling protection adjustments" },
+      { key: "on_automation", label: "Automation & Quick Actions" },
+    ];
 
-    everydayWrap.innerHTML = `
-      <div class="setting-row">
-        <div class="toggle-info">
-          <label class="toggle-title" for="tg-enabled">Gentle Cooling Protection</label>
-          <span class="toggle-desc">Lowers power gently if temperatures stay warm</span>
-        </div>
-        <label class="pill-switch" for="tg-enabled">
-          <input type="checkbox" class="pill-switch__input" id="tg-enabled" data-tg="enabled" ${cfg.thermal_guard.enabled ? "checked" : ""} />
-          <span class="pill-switch__track" aria-hidden="true"></span>
-          <span class="sr-only">Gentle Cooling Protection</span>
-        </label>
-      </div>
-
-      ${hwRowsHtml}
-
-      <div class="notif-panel">
-        <div class="setting-row">
-          <div class="toggle-info">
-            <label class="toggle-title" for="notif-enabled">Desktop Notifications</label>
-            <span class="toggle-desc">Show lightweight desktop banners for hardware and rule events</span>
-          </div>
-          <label class="pill-switch" for="notif-enabled">
-            <input type="checkbox" class="pill-switch__input" id="notif-enabled" data-notif="enabled" ${n.enabled ? "checked" : ""} />
-            <span class="pill-switch__track" aria-hidden="true"></span>
-            <span class="sr-only">Desktop Notifications</span>
-          </label>
-        </div>
-
-        <div class="notif-sublist ${n.enabled ? "" : "hidden"}" data-el="notif-sublist">
-          <label class="automation-checkbox-label">
-            <input type="checkbox" data-notif="on_power_mode" ${n.on_power_mode ? "checked" : ""} />
-            <span>Power mode changes</span>
-          </label>
-          <label class="automation-checkbox-label">
-            <input type="checkbox" data-notif="on_charger" ${n.on_charger ? "checked" : ""} />
-            <span>Charger &amp; low-wattage alerts</span>
-          </label>
-          <label class="automation-checkbox-label">
-            <input type="checkbox" data-notif="on_thermal_guard" ${n.on_thermal_guard ? "checked" : ""} />
-            <span>Cooling protection adjustments</span>
-          </label>
-          <label class="automation-checkbox-label">
-            <input type="checkbox" data-notif="on_automation" ${n.on_automation ? "checked" : ""} />
-            <span>Automation &amp; Quick Actions</span>
-          </label>
-        </div>
-      </div>
-    `;
+    everydayWrap.replaceChildren(
+      buildSettingSwitchRow(
+        "tg-enabled",
+        "Gentle Cooling Protection",
+        "Lowers power gently if temperatures stay warm",
+        { "data-tg": "enabled", checked: cfg.thermal_guard.enabled }
+      ),
+      ...hwRows,
+      el(
+        "div",
+        { class: "notif-panel" },
+        buildSettingSwitchRow(
+          "notif-enabled",
+          "Desktop Notifications",
+          "Show lightweight desktop banners for hardware and rule events",
+          { "data-notif": "enabled", checked: n.enabled }
+        ),
+        el(
+          "div",
+          {
+            class: n.enabled ? "notif-sublist" : "notif-sublist hidden",
+            "data-el": "notif-sublist",
+          },
+          ...notifItems.map(({ key, label }) =>
+            el(
+              "label",
+              { class: "automation-checkbox-label" },
+              el("input", { type: "checkbox", "data-notif": key, checked: n[key] }),
+              el("span", undefined, label)
+            )
+          )
+        )
+      )
+    );
 
     const tg = cfg.thermal_guard;
     const isMock = state.backend === "mock";
-    advancedWrap.innerHTML = `
-      <div class="setting-list">
-        <div class="setting-row">
-          <div class="toggle-info">
-            <label class="toggle-title" for="cfg-auto-switch-preset">Fallback preset switching</label>
-            <span class="toggle-desc">Switches power presets on plug/unplug when Enable Automation above is off</span>
-          </div>
-          <label class="pill-switch" for="cfg-auto-switch-preset">
-            <input type="checkbox" class="pill-switch__input" id="cfg-auto-switch-preset" data-cfg="auto_switch_preset" ${cfg.auto_switch_preset ? "checked" : ""} />
-            <span class="pill-switch__track" aria-hidden="true"></span>
-            <span class="sr-only">Fallback preset switching</span>
-          </label>
-        </div>
-
-        <div class="setting-row">
-          <div class="toggle-info">
-            <label class="toggle-title" for="cfg-auto-switch-hz">Fallback 60Hz on battery</label>
-            <span class="toggle-desc">Lowers screen refresh rate to 60Hz on battery when Enable Automation above is off</span>
-          </div>
-          <label class="pill-switch" for="cfg-auto-switch-hz">
-            <input type="checkbox" class="pill-switch__input" id="cfg-auto-switch-hz" data-cfg="auto_switch_refresh_rate" ${cfg.auto_switch_refresh_rate ? "checked" : ""} />
-            <span class="pill-switch__track" aria-hidden="true"></span>
-            <span class="sr-only">Fallback 60Hz on battery</span>
-          </label>
-        </div>
-
-        <div class="setting-row setting-row--wrap">
-          <div class="toggle-info">
-            <label class="toggle-title" for="cfg-debounce-ms">Power Source Debounce (ms)</label>
-            <span class="toggle-desc">Delay before running automatic changes after plug or unplug</span>
-          </div>
-          <input
-            type="number"
-            id="cfg-debounce-ms"
-            class="num-input-sm"
-            min="0"
-            max="30000"
-            step="100"
-            data-cfg="power_source_debounce_ms"
-            value="${cfg.power_source_debounce_ms}"
-            style="width: 110px;"
-          />
-        </div>
-
-        <div class="setting-row">
-          <label class="pill-switch" for="cfg-allow-perf-batt">
-            <input type="checkbox" class="pill-switch__input" id="cfg-allow-perf-batt" data-cfg="allow_performance_on_battery" ${cfg.allow_performance_on_battery ? "checked" : ""} />
-            <span class="pill-switch__track" aria-hidden="true"></span>
-            <span class="pill-switch__label">Allow Performance mode while on Battery</span>
-          </label>
-        </div>
-
-        <div class="setting-row">
-          <label class="pill-switch" for="cfg-allow-custom-low">
-            <input type="checkbox" class="pill-switch__input" id="cfg-allow-custom-low" data-cfg="allow_custom_on_low_wattage" ${cfg.allow_custom_on_low_wattage ? "checked" : ""} />
-            <span class="pill-switch__track" aria-hidden="true"></span>
-            <span class="pill-switch__label">Allow Custom mode on 170W or unknown chargers</span>
-          </label>
-        </div>
-      </div>
-
-      <div class="note-lock">
-        Custom tuning stays locked on battery to protect your laptop's firmware.
-      </div>
-
-      <div class="card__heading">
-        <h3 class="card__title">Thermal Guard Thresholds</h3>
-        <p class="card__subtitle">Control step-down triggers, recovery delays, and watt increments</p>
-      </div>
-
-      <div class="form-grid">
-        <div class="form-field">
-          <label class="form-label" for="tg-cpu-trigger">CPU Trigger (°C)</label>
-          <input type="number" id="tg-cpu-trigger" min="60" max="110" step="1" data-tg="cpu_trigger_c" value="${tg.cpu_trigger_c}" />
-        </div>
-
-        <div class="form-field">
-          <label class="form-label" for="tg-gpu-trigger">GPU Trigger (°C)</label>
-          <input type="number" id="tg-gpu-trigger" min="60" max="105" step="1" data-tg="gpu_trigger_c" value="${tg.gpu_trigger_c}" />
-        </div>
-
-        <div class="form-field">
-          <label class="form-label" for="tg-hysteresis">Hysteresis (°C)</label>
-          <input type="number" id="tg-hysteresis" min="1" max="30" step="1" data-tg="hysteresis_c" value="${tg.hysteresis_c}" />
-        </div>
-
-        <div class="form-field">
-          <label class="form-label" for="tg-step-w">Step Reduction (W)</label>
-          <input type="number" id="tg-step-w" min="1" max="50" step="1" data-tg="step_w" value="${tg.step_w}" />
-        </div>
-
-        <div class="form-field">
-          <label class="form-label" for="tg-trigger-ms">Trigger Duration (ms)</label>
-          <input type="number" id="tg-trigger-ms" min="1000" max="60000" step="500" data-tg="trigger_duration_ms" value="${tg.trigger_duration_ms}" />
-        </div>
-
-        <div class="form-field">
-          <label class="form-label" for="tg-recovery-ms">Recovery Duration (ms)</label>
-          <input type="number" id="tg-recovery-ms" min="1000" max="120000" step="1000" data-tg="recovery_duration_ms" value="${tg.recovery_duration_ms}" />
-        </div>
-
-        <div class="form-field">
-          <label class="form-label" for="tg-max-steps">Max Steps</label>
-          <input type="number" id="tg-max-steps" min="1" max="5" step="1" data-tg="max_steps" value="${tg.max_steps}" />
-        </div>
-      </div>
-
-      <div class="setting-row ${isMock ? "" : "hidden"}" data-el="sim-advanced-row">
-        <div class="toggle-info">
-          <span class="toggle-title">Hardware Simulator</span>
-          <span class="toggle-desc">Simulate charger changes, thermal overrides, and inspect raw IPC events</span>
-        </div>
-        <button type="button" class="btn btn-pill" data-action="open-simulator">Open Simulator</button>
-      </div>
-    `;
+    advancedWrap.replaceChildren(
+      el(
+        "div",
+        { class: "setting-list" },
+        buildSettingSwitchRow(
+          "cfg-auto-switch-preset",
+          "Fallback preset switching",
+          "Switches power presets on plug/unplug when Enable Automation above is off",
+          { "data-cfg": "auto_switch_preset", checked: cfg.auto_switch_preset }
+        ),
+        buildSettingSwitchRow(
+          "cfg-auto-switch-hz",
+          "Fallback 60Hz on battery",
+          "Lowers screen refresh rate to 60Hz on battery when Enable Automation above is off",
+          { "data-cfg": "auto_switch_refresh_rate", checked: cfg.auto_switch_refresh_rate }
+        ),
+        el(
+          "div",
+          { class: "setting-row setting-row--wrap" },
+          el(
+            "div",
+            { class: "toggle-info" },
+            el("label", { class: "toggle-title", for: "cfg-debounce-ms" }, "Power Source Debounce (ms)"),
+            el(
+              "span",
+              { class: "toggle-desc" },
+              "Delay before running automatic changes after plug or unplug"
+            )
+          ),
+          el("input", {
+            type: "number",
+            id: "cfg-debounce-ms",
+            class: "num-input-sm",
+            min: 0,
+            max: 30000,
+            step: 100,
+            "data-cfg": "power_source_debounce_ms",
+            value: cfg.power_source_debounce_ms,
+            style: "width: 110px;",
+          })
+        ),
+        el(
+          "div",
+          { class: "setting-row" },
+          el(
+            "label",
+            { class: "pill-switch", for: "cfg-allow-perf-batt" },
+            el("input", {
+              type: "checkbox",
+              class: "pill-switch__input",
+              id: "cfg-allow-perf-batt",
+              "data-cfg": "allow_performance_on_battery",
+              checked: cfg.allow_performance_on_battery,
+            }),
+            el("span", { class: "pill-switch__track", "aria-hidden": "true" }),
+            el(
+              "span",
+              { class: "pill-switch__label" },
+              "Allow Performance mode while on Battery"
+            )
+          )
+        ),
+        el(
+          "div",
+          { class: "setting-row" },
+          el(
+            "label",
+            { class: "pill-switch", for: "cfg-allow-custom-low" },
+            el("input", {
+              type: "checkbox",
+              class: "pill-switch__input",
+              id: "cfg-allow-custom-low",
+              "data-cfg": "allow_custom_on_low_wattage",
+              checked: cfg.allow_custom_on_low_wattage,
+            }),
+            el("span", { class: "pill-switch__track", "aria-hidden": "true" }),
+            el(
+              "span",
+              { class: "pill-switch__label" },
+              "Allow Custom mode on 170W or unknown chargers"
+            )
+          )
+        )
+      ),
+      el(
+        "div",
+        { class: "note-lock" },
+        "Custom tuning stays locked on battery to protect your laptop's firmware."
+      ),
+      el(
+        "div",
+        { class: "card__heading" },
+        el("h3", { class: "card__title" }, "Thermal Guard Thresholds"),
+        el(
+          "p",
+          { class: "card__subtitle" },
+          "Control step-down triggers, recovery delays, and watt increments"
+        )
+      ),
+      el(
+        "div",
+        { class: "form-grid" },
+        buildNumberFormField("tg-cpu-trigger", "CPU Trigger (°C)", "cpu_trigger_c", tg.cpu_trigger_c, 60, 110, 1),
+        buildNumberFormField("tg-gpu-trigger", "GPU Trigger (°C)", "gpu_trigger_c", tg.gpu_trigger_c, 60, 105, 1),
+        buildNumberFormField("tg-hysteresis", "Hysteresis (°C)", "hysteresis_c", tg.hysteresis_c, 1, 30, 1),
+        buildNumberFormField("tg-step-w", "Step Reduction (W)", "step_w", tg.step_w, 1, 50, 1),
+        buildNumberFormField("tg-trigger-ms", "Trigger Duration (ms)", "trigger_duration_ms", tg.trigger_duration_ms, 1000, 60000, 500),
+        buildNumberFormField("tg-recovery-ms", "Recovery Duration (ms)", "recovery_duration_ms", tg.recovery_duration_ms, 1000, 120000, 1000),
+        buildNumberFormField("tg-max-steps", "Max Steps", "max_steps", tg.max_steps, 1, 5, 1)
+      ),
+      el(
+        "div",
+        {
+          class: isMock ? "setting-row" : "setting-row hidden",
+          "data-el": "sim-advanced-row",
+        },
+        el(
+          "div",
+          { class: "toggle-info" },
+          el("span", { class: "toggle-title" }, "Hardware Simulator"),
+          el(
+            "span",
+            { class: "toggle-desc" },
+            "Simulate charger changes, thermal overrides, and inspect raw IPC events"
+          )
+        ),
+        el(
+          "button",
+          { type: "button", class: "btn btn-pill", "data-action": "open-simulator" },
+          "Open Simulator"
+        )
+      )
+    );
 
     this.root.querySelectorAll<HTMLInputElement>("input[data-cfg]").forEach((inp) => {
       inp.addEventListener("change", () => {

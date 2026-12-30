@@ -1,8 +1,12 @@
 [package]
 name = "legion-gui"
-version = "0.1.14"
+version = "0.1.17"
 edition = "2021"
 license = "GPL-3.0-or-later"
+description = "Tauri desktop GUI and system tray controller for Legion Ctl"
+repository = "https://github.com/sonmhust/legion-toolkit-linux"
+keywords = ["lenovo", "legion", "linux", "hardware", "tauri"]
+categories = ["hardware-support", "os::linux-apis"]
 
 [lib]
 name = "legion_gui_lib"

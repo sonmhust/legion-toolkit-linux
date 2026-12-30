@@ -61,6 +61,7 @@ pub struct QuickAction {
 }
 
 impl QuickAction {
+    #[must_use]
     pub fn defaults() -> Vec<Self> {
         vec![
             Self {

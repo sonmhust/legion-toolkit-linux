@@ -1,7 +1,9 @@
+use std::fmt::Write as _;
+
 use legion_core::{
     AppConfig, AutomationTrigger, Capabilities, DeviceState, DgpuPowerState, DiagnosticsBundle,
     GpuWorkingMode, KeyboardBacklight, PolicyWarning, PowerMode, PowerSource, Preset, PresetId,
-    QuickAction, SoftLimits, ToggleStates,
+    QuickAction, SoftLimits, Telemetry, ToggleStates,
 };
 
 use crate::cli::{preset_slug, ALL_TOGGLES};
@@ -86,11 +88,8 @@ fn format_minutes(mins: u32) -> String {
     }
 }
 
-pub fn format_status(state: &DeviceState) -> String {
-    let mut out = String::new();
-    let t = &state.telemetry;
-
-    let model = if state.device_info.model_name.trim().is_empty() {
+fn format_model_name(state: &DeviceState) -> String {
+    if state.device_info.model_name.trim().is_empty() {
         "Unknown Legion".to_string()
     } else if let Some(ref prod) = state.device_info.product_name {
         if !prod.trim().is_empty() && !state.device_info.model_name.contains(prod.trim()) {
@@ -100,55 +99,10 @@ pub fn format_status(state: &DeviceState) -> String {
         }
     } else {
         state.device_info.model_name.clone()
-    };
-    out.push_str(&format!("Model:          {model}\n"));
+    }
+}
 
-    let mut source_str = power_source_label(t.power_source).to_string();
-    if t.charger_low_wattage == Some(true) && t.power_source != PowerSource::AcLowWattage {
-        source_str.push_str(" [low-wattage charger]");
-    }
-    out.push_str(&format!("Power Source:   {source_str}\n"));
-
-    let mut mode_str = power_mode_label(t.power_mode).to_string();
-    if let Some(preset_id) = state.active_preset {
-        mode_str.push_str(&format!(" (preset: {})", preset_slug(preset_id)));
-    }
-    if state.manual_override {
-        mode_str.push_str(" [manual]");
-    }
-    if state.thermal_guard_step > 0 {
-        mode_str.push_str(&format!(" [thermal guard step {}]", state.thermal_guard_step));
-    }
-    out.push_str(&format!("Power Mode:     {mode_str}\n"));
-
-    let mut temps = vec![format!("CPU {:.1}°C", t.cpu_temp_c)];
-    if let Some(gpu_c) = t.gpu_temp_c {
-        temps.push(format!("GPU {gpu_c:.1}°C"));
-    }
-    if let Some(ic_c) = t.ic_temp_c {
-        temps.push(format!("IC {ic_c:.1}°C"));
-    }
-    if let Some(nvme_c) = t.nvme_temp_c {
-        temps.push(format!("NVMe {nvme_c:.1}°C"));
-    }
-    out.push_str(&format!("Temperatures:   {}\n", temps.join(", ")));
-
-    out.push_str(&format!(
-        "Fans:           Fan 1 {} RPM, Fan 2 {} RPM\n",
-        t.fan1_rpm, t.fan2_rpm
-    ));
-
-    let mut power_parts = Vec::new();
-    if let Some(cpu_w) = t.cpu_package_w {
-        power_parts.push(format!("CPU {cpu_w:.1}W"));
-    }
-    if let Some(gpu_w) = t.gpu_w {
-        power_parts.push(format!("GPU {gpu_w:.1}W"));
-    }
-    if !power_parts.is_empty() {
-        out.push_str(&format!("Power Draw:     {}\n", power_parts.join(", ")));
-    }
-
+fn format_battery_summary(t: &Telemetry) -> String {
     let rate_str = if t.battery_rate_w > 0.05 {
         format!("+{:.1}W charging", t.battery_rate_w)
     } else if t.battery_rate_w < -0.05 {
@@ -169,15 +123,17 @@ pub fn format_status(state: &DeviceState) -> String {
     if let Some(mins) = t.battery_time_remaining_mins {
         bat_parts.push(format!("~{} left", format_minutes(mins)));
     }
-    out.push_str(&format!("Battery:        {}\n", bat_parts.join(" | ")));
+    bat_parts.join(" | ")
+}
 
+fn format_dgpu_inline(state: &DeviceState) -> String {
     let mut gpu_str = format!(
         "{} ({})",
         gpu_mode_label(state.gpu_mode),
         dgpu_state_label(state.dgpu_status.state)
     );
     if let Some(ref pstate) = state.dgpu_status.pstate {
-        gpu_str.push_str(&format!(", {pstate}"));
+        let _ = write!(gpu_str, ", {pstate}");
     }
     if !state.dgpu_status.active_processes.is_empty() {
         let names: Vec<&str> = state
@@ -186,14 +142,71 @@ pub fn format_status(state: &DeviceState) -> String {
             .iter()
             .map(|p| p.name.as_str())
             .collect();
-        gpu_str.push_str(&format!(" [procs: {}]", names.join(", ")));
+        let _ = write!(gpu_str, " [procs: {}]", names.join(", "));
     }
-    out.push_str(&format!("dGPU Status:    {gpu_str}\n"));
+    gpu_str
+}
 
-    out.push_str(&format!(
-        "Kbd Light:      {}\n",
+pub fn format_status(state: &DeviceState) -> String {
+    let mut out = String::new();
+    let t = &state.telemetry;
+
+    let _ = writeln!(out, "Model:          {}", format_model_name(state));
+
+    let mut source_str = power_source_label(t.power_source).to_string();
+    if t.charger_low_wattage == Some(true) && t.power_source != PowerSource::AcLowWattage {
+        source_str.push_str(" [low-wattage charger]");
+    }
+    let _ = writeln!(out, "Power Source:   {source_str}");
+
+    let mut mode_str = power_mode_label(t.power_mode).to_string();
+    if let Some(preset_id) = state.active_preset {
+        let _ = write!(mode_str, " (preset: {})", preset_slug(preset_id));
+    }
+    if state.manual_override {
+        mode_str.push_str(" [manual]");
+    }
+    if state.thermal_guard_step > 0 {
+        let _ = write!(mode_str, " [thermal guard step {}]", state.thermal_guard_step);
+    }
+    let _ = writeln!(out, "Power Mode:     {mode_str}");
+
+    let mut temps = vec![format!("CPU {:.1}°C", t.cpu_temp_c)];
+    if let Some(gpu_c) = t.gpu_temp_c {
+        temps.push(format!("GPU {gpu_c:.1}°C"));
+    }
+    if let Some(ic_c) = t.ic_temp_c {
+        temps.push(format!("IC {ic_c:.1}°C"));
+    }
+    if let Some(nvme_c) = t.nvme_temp_c {
+        temps.push(format!("NVMe {nvme_c:.1}°C"));
+    }
+    let _ = writeln!(out, "Temperatures:   {}", temps.join(", "));
+
+    let _ = writeln!(
+        out,
+        "Fans:           Fan 1 {} RPM, Fan 2 {} RPM",
+        t.fan1_rpm, t.fan2_rpm
+    );
+
+    let mut power_parts = Vec::new();
+    if let Some(cpu_w) = t.cpu_package_w {
+        power_parts.push(format!("CPU {cpu_w:.1}W"));
+    }
+    if let Some(gpu_w) = t.gpu_w {
+        power_parts.push(format!("GPU {gpu_w:.1}W"));
+    }
+    if !power_parts.is_empty() {
+        let _ = writeln!(out, "Power Draw:     {}", power_parts.join(", "));
+    }
+
+    let _ = writeln!(out, "Battery:        {}", format_battery_summary(t));
+    let _ = writeln!(out, "dGPU Status:    {}", format_dgpu_inline(state));
+    let _ = writeln!(
+        out,
+        "Kbd Light:      {}",
         kbd_light_label(state.keyboard_backlight)
-    ));
+    );
 
     let active_toggles: Vec<&str> = ALL_TOGGLES
         .iter()
@@ -210,11 +223,12 @@ pub fn format_status(state: &DeviceState) -> String {
     } else {
         active_toggles.join(", ")
     };
-    out.push_str(&format!("Active Toggles: {toggles_str}\n"));
-    out.push_str(&format!(
-        "Soft Limits:    {}\n",
+    let _ = writeln!(out, "Active Toggles: {toggles_str}");
+    let _ = writeln!(
+        out,
+        "Soft Limits:    {}",
         format_soft_limits(state.soft_limits)
-    ));
+    );
 
     out
 }
@@ -223,14 +237,15 @@ pub fn format_presets(presets: &[Preset], active: Option<PresetId>) -> String {
     let mut out = String::new();
     for preset in presets {
         let marker = if active == Some(preset.id) { "*" } else { " " };
-        out.push_str(&format!(
-            "{marker} {:<8} {:<20} mode={:<11} refresh={}Hz  limits={}\n",
+        let _ = writeln!(
+            out,
+            "{marker} {:<8} {:<20} mode={:<11} refresh={}Hz  limits={}",
             preset_slug(preset.id),
             preset.name,
             power_mode_label(preset.power_mode),
             preset.refresh_hz,
             format_soft_limits(preset.soft_limits)
-        ));
+        );
     }
     out
 }
@@ -245,28 +260,30 @@ pub fn format_toggles(toggles: &ToggleStates, caps: &Capabilities) -> String {
         } else {
             "off"
         };
-        out.push_str(&format!("{slug:<16} {status:<12} ({label})\n"));
+        let _ = writeln!(out, "{slug:<16} {status:<12} ({label})");
     }
     out
 }
 
 pub fn format_gpu_status(state: &DeviceState, caps: &Capabilities) -> String {
     let mut out = String::new();
-    out.push_str(&format!(
-        "GPU Mode:      {}{}\n",
+    let _ = writeln!(
+        out,
+        "GPU Mode:      {}{}",
         gpu_mode_label(state.gpu_mode),
         if caps.gpu_mode {
             ""
         } else {
             " (mode switching unsupported)"
         }
-    ));
-    out.push_str(&format!(
-        "dGPU State:    {}\n",
+    );
+    let _ = writeln!(
+        out,
+        "dGPU State:    {}",
         dgpu_state_label(state.dgpu_status.state)
-    ));
+    );
     if let Some(ref pstate) = state.dgpu_status.pstate {
-        out.push_str(&format!("dGPU P-State:  {pstate}\n"));
+        let _ = writeln!(out, "dGPU P-State:  {pstate}");
     }
     if state.dgpu_status.active_processes.is_empty() {
         out.push_str("Active Procs:  none\n");
@@ -274,8 +291,12 @@ pub fn format_gpu_status(state: &DeviceState, caps: &Capabilities) -> String {
         out.push_str("Active Procs:\n");
         for proc in &state.dgpu_status.active_processes {
             match proc.memory_mb {
-                Some(mb) => out.push_str(&format!("  - PID {} ({}, {} MiB)\n", proc.pid, proc.name, mb)),
-                None => out.push_str(&format!("  - PID {} ({})\n", proc.pid, proc.name)),
+                Some(mb) => {
+                    let _ = writeln!(out, "  - PID {} ({}, {} MiB)", proc.pid, proc.name, mb);
+                }
+                None => {
+                    let _ = writeln!(out, "  - PID {} ({})", proc.pid, proc.name);
+                }
             }
         }
     }
@@ -288,12 +309,13 @@ pub fn format_quick_actions(actions: &[QuickAction]) -> String {
     }
     let mut out = String::new();
     for qa in actions {
-        out.push_str(&format!(
-            "{:<20} {:<24} ({} step(s))\n",
+        let _ = writeln!(
+            out,
+            "{:<20} {:<24} ({} step(s))",
             qa.id,
             qa.name,
             qa.actions.len()
-        ));
+        );
     }
     out
 }
@@ -340,13 +362,14 @@ pub fn format_rules(config: &AppConfig) -> String {
     for rule in &config.automation.rules {
         let state = if rule.enabled { "enabled" } else { "disabled" };
         let startup = if rule.run_on_startup { ", startup" } else { "" };
-        out.push_str(&format!(
-            "{:<22} {:<8} trigger={:<30} ({} step(s){startup})\n",
+        let _ = writeln!(
+            out,
+            "{:<22} {:<8} trigger={:<30} ({} step(s){startup})",
             rule.id,
             state,
             format_trigger(&rule.trigger),
             rule.actions.len()
-        ));
+        );
     }
     out
 }
@@ -363,29 +386,32 @@ pub fn format_diagnostics(bundle: &DiagnosticsBundle) -> String {
         "Unknown"
     };
 
-    out.push_str(&format!("Model:         {model}\n"));
+    let _ = writeln!(out, "Model:         {model}");
     if let Some(ref product) = info.product_name {
-        out.push_str(&format!("Product:       {product}\n"));
+        let _ = writeln!(out, "Product:       {product}");
     }
-    out.push_str(&format!(
-        "BIOS:          {}\n",
+    let _ = writeln!(
+        out,
+        "BIOS:          {}",
         info.bios_version.as_deref().unwrap_or("unknown")
-    ));
-    out.push_str(&format!(
-        "Kernel:        {}\n",
+    );
+    let _ = writeln!(
+        out,
+        "Kernel:        {}",
         info.kernel_version.as_deref().unwrap_or("unknown")
-    ));
-    out.push_str(&format!(
-        "Daemon:        backend={}, protocol=v{}\n",
+    );
+    let _ = writeln!(
+        out,
+        "Daemon:        backend={}, protocol=v{}",
         bundle.backend, bundle.protocol_version
-    ));
+    );
 
     let drivers = if info.drivers_detected.is_empty() {
         "none".to_string()
     } else {
         info.drivers_detected.join(", ")
     };
-    out.push_str(&format!("Drivers:       {drivers}\n"));
+    let _ = writeln!(out, "Drivers:       {drivers}");
 
     if info.conflicting_services.is_empty() {
         out.push_str("Conflicts:     none detected\n");
@@ -394,9 +420,11 @@ pub fn format_diagnostics(bundle: &DiagnosticsBundle) -> String {
         for svc in &info.conflicting_services {
             match &svc.version {
                 Some(ver) => {
-                    out.push_str(&format!("  - {} ({ver}): {}\n", svc.name, svc.reason))
+                    let _ = writeln!(out, "  - {} ({ver}): {}", svc.name, svc.reason);
                 }
-                None => out.push_str(&format!("  - {}: {}\n", svc.name, svc.reason)),
+                None => {
+                    let _ = writeln!(out, "  - {}: {}", svc.name, svc.reason);
+                }
             }
         }
     }

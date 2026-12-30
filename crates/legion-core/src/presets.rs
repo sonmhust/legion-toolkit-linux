@@ -31,6 +31,7 @@ pub struct BudgetCheck {
     pub exceeded: bool,
 }
 
+#[must_use]
 pub fn preset_order_index(id: PresetId) -> usize {
     match id {
         PresetId::Full300W => 0,
@@ -41,6 +42,7 @@ pub fn preset_order_index(id: PresetId) -> usize {
     }
 }
 
+#[must_use]
 pub fn charger_wattage(id: PresetId) -> Option<u32> {
     match id {
         PresetId::Full300W => Some(300),
@@ -51,10 +53,13 @@ pub fn charger_wattage(id: PresetId) -> Option<u32> {
     }
 }
 
+#[must_use]
 pub fn charger_budget_limit_w(adapter_w: u32) -> u32 {
-    ((adapter_w as f32) * BUDGET_FACTOR).floor() as u32
+    // Exact integer equivalent of floor(adapter_w * 0.95) = adapter_w - ceil(adapter_w / 20).
+    adapter_w - adapter_w.div_ceil(20)
 }
 
+#[must_use]
 pub fn preset_for_source(source: PowerSource) -> PresetId {
     match source {
         PowerSource::AcFull => PresetId::Full300W,
@@ -63,18 +68,14 @@ pub fn preset_for_source(source: PowerSource) -> PresetId {
     }
 }
 
+#[must_use]
 pub fn find_preset(config: &AppConfig, id: PresetId) -> Preset {
     config
         .presets
         .iter()
         .find(|p| p.id == id)
         .cloned()
-        .unwrap_or_else(|| {
-            Preset::defaults()
-                .into_iter()
-                .find(|p| p.id == id)
-                .expect("default presets cover all PresetId variants")
-        })
+        .unwrap_or_else(|| Preset::default_for(id))
 }
 
 /// Ensures `config.presets` contains all 5 default presets (`Full300W`, `C245W`,
@@ -85,7 +86,7 @@ pub fn ensure_default_presets(config: &mut AppConfig) -> bool {
     let mut seen = HashSet::new();
     let mut merged: Vec<Preset> = Vec::with_capacity(PRESET_ORDER.len());
 
-    for preset in original.iter() {
+    for preset in &original {
         if seen.insert(preset.id) {
             merged.push(preset.clone());
         }
@@ -102,6 +103,7 @@ pub fn ensure_default_presets(config: &mut AppConfig) -> bool {
     changed
 }
 
+#[must_use]
 pub fn check_charger_budget(preset_id: PresetId, limits: &SoftLimits) -> Option<BudgetCheck> {
     let adapter_w = charger_wattage(preset_id)?;
     let estimated_w = limits
@@ -113,10 +115,11 @@ pub fn check_charger_budget(preset_id: PresetId, limits: &SoftLimits) -> Option<
         adapter_w,
         estimated_w,
         budget_limit_w,
-        exceeded: (estimated_w as f32) > (adapter_w as f32) * BUDGET_FACTOR,
+        exceeded: estimated_w > budget_limit_w,
     })
 }
 
+#[must_use]
 pub fn check_170w_budget(limits: &SoftLimits) -> Option<PolicyWarning> {
     let check = check_charger_budget(PresetId::Soft170W, limits)?;
     if check.exceeded {

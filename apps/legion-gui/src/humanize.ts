@@ -13,7 +13,7 @@ import type {
   Telemetry,
   Toggle,
 } from "./bindings";
-import { store } from "./store";
+import { store } from "./store.ts";
 
 export type ThermalTone = "cool" | "warm" | "hot";
 
@@ -61,14 +61,6 @@ export const ALL_TOGGLES: Toggle[] = [
   "MiniFanCurve",
 ];
 
-export function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
 export function isToggleSupported(toggle: Toggle, caps: Capabilities | null): boolean {
   if (!caps) return true;
   switch (toggle) {
@@ -94,6 +86,8 @@ export function isToggleSupported(toggle: Toggle, caps: Capabilities | null): bo
       return caps.camera_power;
     case "LidLogoLight":
       return caps.lid_logo_light;
+    default:
+      return false;
   }
 }
 
@@ -154,6 +148,11 @@ export function humanToggle(toggle: Toggle): { label: string; description: strin
         label: "Lid Y-Logo Light",
         description: "Toggle the illuminated Y logo on the display lid",
       };
+    default:
+      return {
+        label: String(toggle),
+        description: "Hardware toggle feature",
+      };
   }
 }
 
@@ -203,6 +202,14 @@ export function humanPowerSource(source: PowerSource): {
         dialMaxW: 100,
         headroomNote: () => "Running on battery power",
       };
+    default:
+      return {
+        short: "AC Power",
+        label: "Standard Charger",
+        badgeText: "AC Power",
+        dialMaxW: 170,
+        headroomNote: () => "Charger wattage unknown, keeping limits safe",
+      };
   }
 }
 
@@ -228,6 +235,11 @@ export function humanPowerMode(mode: PowerMode): { title: string; summary: strin
         title: "Custom",
         summary: "Following your custom power and fan targets",
       };
+    default:
+      return {
+        title: String(mode),
+        summary: "Power mode active",
+      };
   }
 }
 
@@ -245,6 +257,8 @@ export function humanPresetName(presetId: PresetId | null): string {
       return "Battery Saver";
     case null:
       return "Manual Setup";
+    default:
+      return "Manual Setup";
   }
 }
 
@@ -256,6 +270,8 @@ export function humanKeyboardLight(level: KeyboardBacklight): string {
       return "Dim";
     case "High":
       return "Bright";
+    default:
+      return "Off";
   }
 }
 
@@ -267,6 +283,8 @@ export function humanGpuMode(mode: GpuWorkingMode): string {
       return "iGPU Only";
     case "DedicatedGpu":
       return "Dedicated GPU";
+    default:
+      return "Hybrid";
   }
 }
 
@@ -282,6 +300,8 @@ export function humanDgpuState(state: DgpuPowerState): {
     case "PoweredOff":
       return { label: "Powered Off", tone: "neutral" };
     case "NotPresent":
+      return { label: "Not Present", tone: "neutral" };
+    default:
       return { label: "Not Present", tone: "neutral" };
   }
 }
@@ -320,6 +340,8 @@ export function humanTriggerKindLabel(kind: AutomationTriggerKind): string {
       return "App Starts";
     case "ProcessStopped":
       return "App Stops";
+    default:
+      return String(kind);
   }
 }
 
@@ -341,114 +363,89 @@ export function humanAutomationTrigger(trigger: AutomationTrigger): string {
   return name ? `App Stops: ${name}` : "App Stops";
 }
 
+const ACTION_KIND_META: Record<
+  AutomationActionKind,
+  { label: string; description: string }
+> = {
+  PowerMode: {
+    label: "Power Mode",
+    description: "Choose the power mode for this step.",
+  },
+  ApplyPreset: {
+    label: "Apply Preset",
+    description: "Apply a saved power and refresh preset.",
+  },
+  SetToggle: {
+    label: "Hardware Toggle",
+    description: "Switch a supported hardware feature on or off.",
+  },
+  DisplayBrightness: {
+    label: "Display Brightness",
+    description: "Adjust built-in screen brightness.",
+  },
+  DisplayResolution: {
+    label: "Display Resolution",
+    description: "Change the built-in screen resolution.",
+  },
+  DisplayScale: {
+    label: "Display Scale",
+    description: "Change display scaling on the built-in screen (50% to 300%).",
+  },
+  DisplayRefreshRate: {
+    label: "Refresh Rate",
+    description: "Change screen refresh rate.",
+  },
+  GpuMode: {
+    label: "Graphics Mode",
+    description: "Choose graphics switching mode.",
+  },
+  KeyboardLight: {
+    label: "Keyboard Light",
+    description: "Set keyboard backlight brightness.",
+  },
+  Delay: {
+    label: "Wait / Delay (ms)",
+    description: "Pause before running the next step.",
+  },
+  DeactivateGpu: {
+    label: "Kill / Sleep dGPU",
+    description:
+      "Sleeps the dGPU or disconnects an unbound zombie GPU from PCI; skips silently if already off.",
+  },
+  Notify: {
+    label: "Desktop Notification",
+    description: "Show a desktop notification banner.",
+  },
+  RunCommand: {
+    label: "Run App / Command",
+    description: "Launch an application or script as your desktop user.",
+  },
+  TurnOffDisplay: {
+    label: "Turn Off Screen",
+    description: "Put the display into standby immediately.",
+  },
+  AudioMute: {
+    label: "Mute / Unmute Audio",
+    description: "Mute or unmute default system audio output.",
+  },
+};
+
+function resolveActionKind(action: AutomationAction): AutomationActionKind {
+  if (typeof action === "string") {
+    return action;
+  }
+  const key = Object.keys(action)[0] as AutomationActionKind | undefined;
+  return key && key in ACTION_KIND_META ? key : "AudioMute";
+}
+
 export function humanAutomationActionKind(action: AutomationAction): {
   kind: AutomationActionKind;
   label: string;
   description: string;
 } {
-  if (action === "DeactivateGpu") {
-    return {
-      kind: "DeactivateGpu",
-      label: "Kill / Sleep dGPU",
-      description: "Sleeps the dGPU or disconnects an unbound zombie GPU from PCI; skips silently if already off.",
-    };
-  }
-  if (action === "TurnOffDisplay") {
-    return {
-      kind: "TurnOffDisplay",
-      label: "Turn Off Screen",
-      description: "Put the display into standby immediately.",
-    };
-  }
-  if ("PowerMode" in action) {
-    return {
-      kind: "PowerMode",
-      label: "Power Mode",
-      description: "Choose the power mode for this step.",
-    };
-  }
-  if ("ApplyPreset" in action) {
-    return {
-      kind: "ApplyPreset",
-      label: "Apply Preset",
-      description: "Apply a saved power and refresh preset.",
-    };
-  }
-  if ("SetToggle" in action) {
-    return {
-      kind: "SetToggle",
-      label: "Hardware Toggle",
-      description: "Switch a supported hardware feature on or off.",
-    };
-  }
-  if ("DisplayBrightness" in action) {
-    return {
-      kind: "DisplayBrightness",
-      label: "Display Brightness",
-      description: "Adjust built-in screen brightness.",
-    };
-  }
-  if ("DisplayResolution" in action) {
-    return {
-      kind: "DisplayResolution",
-      label: "Display Resolution",
-      description: "Change the built-in screen resolution.",
-    };
-  }
-  if ("DisplayScale" in action) {
-    return {
-      kind: "DisplayScale",
-      label: "Display Scale",
-      description: "Change display scaling on the built-in screen (50% to 300%).",
-    };
-  }
-  if ("DisplayRefreshRate" in action) {
-    return {
-      kind: "DisplayRefreshRate",
-      label: "Refresh Rate",
-      description: "Change screen refresh rate.",
-    };
-  }
-  if ("GpuMode" in action) {
-    return {
-      kind: "GpuMode",
-      label: "Graphics Mode",
-      description: "Choose graphics switching mode.",
-    };
-  }
-  if ("KeyboardLight" in action) {
-    return {
-      kind: "KeyboardLight",
-      label: "Keyboard Light",
-      description: "Set keyboard backlight brightness.",
-    };
-  }
-  if ("Delay" in action) {
-    return {
-      kind: "Delay",
-      label: "Wait / Delay (ms)",
-      description: "Pause before running the next step.",
-    };
-  }
-  if ("Notify" in action) {
-    return {
-      kind: "Notify",
-      label: "Desktop Notification",
-      description: "Show a desktop notification banner.",
-    };
-  }
-  if ("RunCommand" in action) {
-    return {
-      kind: "RunCommand",
-      label: "Run App / Command",
-      description: "Launch an application or script as your desktop user.",
-    };
-  }
-  return {
-    kind: "AudioMute",
-    label: "Mute / Unmute Audio",
-    description: "Mute or unmute default system audio output.",
-  };
+  const kind = resolveActionKind(action);
+  const meta = ACTION_KIND_META[kind];
+  return { kind, label: meta.label, description: meta.description };
 }
 
 export function formatBatteryHealth(t: Telemetry): string | null {
@@ -618,86 +615,84 @@ export function humanWarningMessage(rawMessage: string): string {
   return cleanFallbackMessage(rawMessage);
 }
 
-export function humanWarning(code: string, rawMessage: string): { title: string; body: string } {
-  switch (code) {
-    case "BlockedOnBattery":
-      return {
-        title: "Custom Mode Locked on Battery",
-        body: "Custom tuning stays locked on battery to protect your laptop's firmware.",
-      };
-    case "BlockedPerformanceOnBattery":
-      return {
-        title: "Performance Mode Locked on Battery",
-        body: "Performance mode stays locked on battery to protect battery life.",
-      };
-    case "BlockedOnLowWattage":
-      return {
-        title: "Custom Mode Disabled on Small Charger",
-        body: "Custom tuning is not enabled for low-wattage chargers right now.",
-      };
-    case "ParkedCustomRecovered":
-      return {
-        title: "AC Profile Restored",
-        body: "Restored your AC power profile after waking from battery.",
-      };
-    case "PerformanceOnLowWattage":
-      return {
-        title: "High Power on Small Charger",
-        body: "Performance mode is running on a 170W or smaller charger, so battery drain may occur under heavy load.",
-      };
-    case "CustomOnLowWattage":
-      return {
-        title: "Custom Mode on Small Charger",
-        body: "Custom tuning is running on a 170W or smaller charger. Keep limits moderate to avoid battery drain.",
-      };
-    case "PolicyWarning":
-      if (rawMessage.toLowerCase().includes("custom")) {
-        return {
-          title: "Custom Mode on Small Charger",
-          body: "Custom tuning is running on a smaller charger. Keep limits moderate to avoid battery drain.",
-        };
-      }
-      return {
-        title: "High Power on Small Charger",
-        body: "High power mode is running on a smaller charger, so battery drain may occur under heavy load.",
-      };
-    case "Exceeds170WBudget":
-    case "170WBudget":
-      return {
-        title: "Charger Limit Warning",
-        body: "These limits may draw more than your 170W charger can supply.",
-      };
-    case "PowerModeMismatch":
-      return {
-        title: "Mode Synced",
-        body: "Power mode shifted after waking or changing power source, synced to current hardware state.",
-      };
-    case "TelemetryReadError":
-      return {
-        title: "Sensor Reading Delayed",
-        body: "Could not read one or more hardware sensors on the last check.",
-      };
-    case "ThermalGuardError":
-      return {
-        title: "Cooling Protection Notice",
-        body: "Thermal protection had trouble adjusting power limits automatically.",
-      };
-    case "InvalidFanCurve":
-      return {
-        title: "Fan Curve Rejected",
-        body: "Fan curve settings were rejected; make sure speeds and temperatures rise smoothly and the final step ends at 127°C.",
-      };
-    case "BackendError":
-      return {
-        title: "Hardware Service Error",
-        body: "Hardware service reported an error while updating settings.",
-      };
-    default:
-      return {
-        title: "System Notice",
-        body: humanWarningMessage(rawMessage),
-      };
+const WARNING_CATALOG: Record<string, { title: string; body: string }> = {
+  BlockedOnBattery: {
+    title: "Custom Mode Locked on Battery",
+    body: "Custom tuning stays locked on battery to protect your laptop's firmware.",
+  },
+  BlockedPerformanceOnBattery: {
+    title: "Performance Mode Locked on Battery",
+    body: "Performance mode stays locked on battery to protect battery life.",
+  },
+  BlockedOnLowWattage: {
+    title: "Custom Mode Disabled on Small Charger",
+    body: "Custom tuning is not enabled for low-wattage chargers right now.",
+  },
+  ParkedCustomRecovered: {
+    title: "AC Profile Restored",
+    body: "Restored your AC power profile after waking from battery.",
+  },
+  PerformanceOnLowWattage: {
+    title: "High Power on Small Charger",
+    body: "Performance mode is running on a 170W or smaller charger, so battery drain may occur under heavy load.",
+  },
+  CustomOnLowWattage: {
+    title: "Custom Mode on Small Charger",
+    body: "Custom tuning is running on a 170W or smaller charger. Keep limits moderate to avoid battery drain.",
+  },
+  Exceeds170WBudget: {
+    title: "Charger Limit Warning",
+    body: "These limits may draw more than your 170W charger can supply.",
+  },
+  "170WBudget": {
+    title: "Charger Limit Warning",
+    body: "These limits may draw more than your 170W charger can supply.",
+  },
+  PowerModeMismatch: {
+    title: "Mode Synced",
+    body: "Power mode shifted after waking or changing power source, synced to current hardware state.",
+  },
+  TelemetryReadError: {
+    title: "Sensor Reading Delayed",
+    body: "Could not read one or more hardware sensors on the last check.",
+  },
+  ThermalGuardError: {
+    title: "Cooling Protection Notice",
+    body: "Thermal protection had trouble adjusting power limits automatically.",
+  },
+  InvalidFanCurve: {
+    title: "Fan Curve Rejected",
+    body: "Fan curve settings were rejected; make sure speeds and temperatures rise smoothly and the final step ends at 127°C.",
+  },
+  BackendError: {
+    title: "Hardware Service Error",
+    body: "Hardware service reported an error while updating settings.",
+  },
+};
+
+function policyWarningCopy(rawMessage: string): { title: string; body: string } {
+  if (rawMessage.toLowerCase().includes("custom")) {
+    return {
+      title: "Custom Mode on Small Charger",
+      body: "Custom tuning is running on a smaller charger. Keep limits moderate to avoid battery drain.",
+    };
   }
+  return {
+    title: "High Power on Small Charger",
+    body: "High power mode is running on a smaller charger, so battery drain may occur under heavy load.",
+  };
+}
+
+export function humanWarning(code: string, rawMessage: string): { title: string; body: string } {
+  if (code === "PolicyWarning") {
+    return policyWarningCopy(rawMessage);
+  }
+  const known = WARNING_CATALOG[code];
+  if (known) return known;
+  return {
+    title: "System Notice",
+    body: humanWarningMessage(rawMessage),
+  };
 }
 
 export function applyCommandOutcome(outcome: CommandOutcome): void {
@@ -728,7 +723,9 @@ function sortJsonKeys(value: unknown): unknown {
   }
   if (value !== null && typeof value === "object") {
     const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+    for (const key of Object.keys(value as Record<string, unknown>).sort((a, b) =>
+      a.localeCompare(b)
+    )) {
       const entry = (value as Record<string, unknown>)[key];
       if (entry !== undefined) {
         sorted[key] = sortJsonKeys(entry);

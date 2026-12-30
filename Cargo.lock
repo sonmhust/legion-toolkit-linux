@@ -1801,7 +1801,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "legion-cli"
-version = "0.1.14"
+version = "0.1.17"
 dependencies = [
  "clap",
  "legion-core",
@@ -1811,7 +1811,7 @@ dependencies = [
 
 [[package]]
 name = "legion-core"
-version = "0.1.14"
+version = "0.1.17"
 dependencies = [
  "serde",
  "serde_json",
@@ -1822,7 +1822,7 @@ dependencies = [
 
 [[package]]
 name = "legion-daemon"
-version = "0.1.14"
+version = "0.1.17"
 dependencies = [
  "clap",
  "legion-core",
@@ -1834,7 +1834,7 @@ dependencies = [
 
 [[package]]
 name = "legion-gui"
-version = "0.1.14"
+version = "0.1.17"
 dependencies = [
  "legion-core",
  "serde",

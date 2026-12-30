@@ -49,16 +49,22 @@ fn source_for_preset(id: PresetId) -> PowerSource {
 pub struct PolicyEngine;
 
 impl PolicyEngine {
+    /// Validates whether `mode` is permitted on `source` under `config`.
+    ///
+    /// # Errors
+    /// Returns [`PolicyError::BlockedOnBattery`], [`PolicyError::BlockedPerformanceOnBattery`],
+    /// or [`PolicyError::BlockedOnLowWattage`] when the mode is disallowed on `source`.
     pub fn validate_power_mode(
         config: &AppConfig,
         source: PowerSource,
         mode: PowerMode,
     ) -> Result<Option<PolicyWarning>, PolicyError> {
         match (source, mode) {
-            (PowerSource::AcFull, _) => Ok(None),
-
-            (PowerSource::AcLowWattage | PowerSource::AcUnknown, PowerMode::Quiet)
-            | (PowerSource::AcLowWattage | PowerSource::AcUnknown, PowerMode::Balanced) => Ok(None),
+            (PowerSource::AcFull, _)
+            | (
+                PowerSource::AcLowWattage | PowerSource::AcUnknown | PowerSource::Battery,
+                PowerMode::Quiet | PowerMode::Balanced,
+            ) => Ok(None),
 
             (PowerSource::AcLowWattage | PowerSource::AcUnknown, PowerMode::Performance) => {
                 Ok(Some(PolicyWarning::PerformanceOnLowWattage))
@@ -71,9 +77,6 @@ impl PolicyEngine {
                     Err(PolicyError::BlockedOnLowWattage)
                 }
             }
-
-            (PowerSource::Battery, PowerMode::Quiet)
-            | (PowerSource::Battery, PowerMode::Balanced) => Ok(None),
 
             (PowerSource::Battery, PowerMode::Performance) => {
                 if config.allow_performance_on_battery {
@@ -88,13 +91,17 @@ impl PolicyEngine {
         }
     }
 
+    /// Validates and clamps CPU/GPU soft power limits into safe hardware ranges.
+    ///
+    /// # Errors
+    /// Returns [`PolicyError::OutOfRange`] if `cpu_pl2_w < cpu_pl1_w`.
     pub fn clamp_and_validate_soft_limits(limits: SoftLimits) -> Result<SoftLimits, PolicyError> {
         if limits.cpu_pl2_w < limits.cpu_pl1_w {
             return Err(PolicyError::OutOfRange {
                 field: "cpu_pl2_w".to_string(),
-                min: limits.cpu_pl1_w as i64,
-                max: CPU_PL2_MAX_W as i64,
-                actual: limits.cpu_pl2_w as i64,
+                min: i64::from(limits.cpu_pl1_w),
+                max: i64::from(CPU_PL2_MAX_W),
+                actual: i64::from(limits.cpu_pl2_w),
             });
         }
 
@@ -109,6 +116,7 @@ impl PolicyEngine {
         })
     }
 
+    #[must_use]
     pub fn resolve_toggle_sequence(
         current: &ToggleStates,
         toggle: Toggle,
@@ -129,6 +137,10 @@ impl PolicyEngine {
         }
     }
 
+    /// Validates that mutually exclusive hardware toggles are not simultaneously enabled.
+    ///
+    /// # Errors
+    /// Returns [`PolicyError::MutuallyExclusive`] if both `conservation` and `rapid_charge` are on.
     pub fn validate_toggles(states: &ToggleStates) -> Result<(), PolicyError> {
         if states.conservation && states.rapid_charge {
             return Err(PolicyError::MutuallyExclusive {
@@ -139,6 +151,7 @@ impl PolicyEngine {
         Ok(())
     }
 
+    #[must_use]
     pub fn is_power_down_transition(from: PowerSource, to: PowerSource) -> bool {
         fn tier(source: PowerSource) -> u8 {
             match source {
@@ -150,6 +163,7 @@ impl PolicyEngine {
         tier(to) < tier(from)
     }
 
+    #[must_use]
     pub fn application_order(from: PowerSource, to: PowerSource) -> ApplicationOrder {
         if Self::is_power_down_transition(from, to) {
             ApplicationOrder::SoftLimitsFirst
@@ -158,6 +172,96 @@ impl PolicyEngine {
         }
     }
 
+    fn validate_display_resolution(width: u32, height: u32) -> Result<(), PolicyError> {
+        if width == 0 {
+            return Err(PolicyError::OutOfRange {
+                field: "resolution_width".to_string(),
+                min: 1,
+                max: i64::from(u32::MAX),
+                actual: 0,
+            });
+        }
+        if height == 0 {
+            return Err(PolicyError::OutOfRange {
+                field: "resolution_height".to_string(),
+                min: 1,
+                max: i64::from(u32::MAX),
+                actual: 0,
+            });
+        }
+        Ok(())
+    }
+
+    fn validate_refresh_rate(hz: u32) -> Result<(), PolicyError> {
+        if hz == 0 || hz > 500 {
+            return Err(PolicyError::OutOfRange {
+                field: "refresh_hz".to_string(),
+                min: 1,
+                max: 500,
+                actual: i64::from(hz),
+            });
+        }
+        Ok(())
+    }
+
+    fn validate_delay_ms(ms: u32) -> Result<(), PolicyError> {
+        if ms > AUTOMATION_DELAY_MAX_MS {
+            return Err(PolicyError::OutOfRange {
+                field: "delay_ms".to_string(),
+                min: 0,
+                max: i64::from(AUTOMATION_DELAY_MAX_MS),
+                actual: i64::from(ms),
+            });
+        }
+        Ok(())
+    }
+
+    fn validate_non_empty(field: &str, value: &str) -> Result<(), PolicyError> {
+        if value.trim().is_empty() {
+            return Err(PolicyError::InvalidValue {
+                field: field.to_string(),
+                reason: "must not be empty".to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    fn default_rule_id(trigger: &AutomationTrigger) -> &'static str {
+        match trigger {
+            AutomationTrigger::AcConnected => "ac_connected",
+            AutomationTrigger::BatteryDisconnected => "battery_disconnected",
+            AutomationTrigger::AcFullConnected => "ac_full_connected",
+            AutomationTrigger::AcLowWattageConnected => "ac_low_wattage_connected",
+            AutomationTrigger::OnResume => "on_resume",
+            AutomationTrigger::BatteryPercentBelow { .. } => "battery_below",
+            AutomationTrigger::BatteryPercentAbove { .. } => "battery_above",
+            AutomationTrigger::ExternalDisplayConnected => "external_display_connected",
+            AutomationTrigger::ExternalDisplayDisconnected => "external_display_disconnected",
+            AutomationTrigger::ProcessStarted { .. } => "process_started",
+            AutomationTrigger::ProcessStopped { .. } => "process_stopped",
+        }
+    }
+
+    fn deduplicate_id(seen: &mut HashSet<String>, base: &str, start_suffix: usize) -> String {
+        let mut candidate = base.to_string();
+        if !seen.insert(candidate.clone()) {
+            let mut suffix = start_suffix;
+            loop {
+                candidate = format!("{base}_{suffix}");
+                if seen.insert(candidate.clone()) {
+                    break;
+                }
+                suffix += 1;
+            }
+        }
+        candidate
+    }
+
+    /// Validates an automation rule trigger's parameters.
+    ///
+    /// # Errors
+    /// Returns [`PolicyError::OutOfRange`] for out-of-bounds battery thresholds or
+    /// [`PolicyError::InvalidValue`] for an empty process name.
     pub fn validate_automation_trigger(trigger: &AutomationTrigger) -> Result<(), PolicyError> {
         match trigger {
             AutomationTrigger::BatteryPercentBelow { threshold }
@@ -174,12 +278,7 @@ impl PolicyEngine {
             }
             AutomationTrigger::ProcessStarted { process_name }
             | AutomationTrigger::ProcessStopped { process_name } => {
-                if process_name.trim().is_empty() {
-                    return Err(PolicyError::InvalidValue {
-                        field: "process_name".to_string(),
-                        reason: "must not be empty".to_string(),
-                    });
-                }
+                Self::validate_non_empty("process_name", process_name)?;
             }
             AutomationTrigger::AcConnected
             | AutomationTrigger::BatteryDisconnected
@@ -192,6 +291,29 @@ impl PolicyEngine {
         Ok(())
     }
 
+    fn validate_apply_preset_action(
+        config: &AppConfig,
+        source: PowerSource,
+        preset_id: PresetId,
+    ) -> Result<Option<PolicyWarning>, PolicyError> {
+        let preset = find_preset(config, preset_id);
+        let mode_warning = Self::validate_power_mode(config, source, preset.power_mode)?;
+        if mode_warning.is_some() {
+            return Ok(mode_warning);
+        }
+        if matches!(source, PowerSource::AcLowWattage | PowerSource::AcUnknown) {
+            if let Some(ref limits) = preset.soft_limits {
+                return Ok(check_170w_budget(limits));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Validates an automation action against `config` and the current `source`.
+    ///
+    /// # Errors
+    /// Returns [`PolicyError`] if the action violates power-mode policy or contains
+    /// out-of-range or empty parameters.
     pub fn validate_automation_action(
         config: &AppConfig,
         source: PowerSource,
@@ -202,17 +324,7 @@ impl PolicyEngine {
                 Self::validate_power_mode(config, source, *mode)
             }
             AutomationAction::ApplyPreset { preset_id } => {
-                let preset = find_preset(config, *preset_id);
-                let mode_warning = Self::validate_power_mode(config, source, preset.power_mode)?;
-                if mode_warning.is_some() {
-                    return Ok(mode_warning);
-                }
-                if matches!(source, PowerSource::AcLowWattage | PowerSource::AcUnknown) {
-                    if let Some(ref limits) = preset.soft_limits {
-                        return Ok(check_170w_budget(limits));
-                    }
-                }
-                Ok(None)
+                Self::validate_apply_preset_action(config, source, *preset_id)
             }
             AutomationAction::DisplayBrightness { percent } => {
                 if *percent > 100 {
@@ -237,62 +349,23 @@ impl PolicyEngine {
                 Ok(None)
             }
             AutomationAction::DisplayResolution { width, height } => {
-                if *width == 0 {
-                    return Err(PolicyError::OutOfRange {
-                        field: "resolution_width".to_string(),
-                        min: 1,
-                        max: i64::from(u32::MAX),
-                        actual: 0,
-                    });
-                }
-                if *height == 0 {
-                    return Err(PolicyError::OutOfRange {
-                        field: "resolution_height".to_string(),
-                        min: 1,
-                        max: i64::from(u32::MAX),
-                        actual: 0,
-                    });
-                }
+                Self::validate_display_resolution(*width, *height)?;
                 Ok(None)
             }
             AutomationAction::DisplayRefreshRate { hz } => {
-                if *hz == 0 || *hz > 500 {
-                    return Err(PolicyError::OutOfRange {
-                        field: "refresh_hz".to_string(),
-                        min: 1,
-                        max: 500,
-                        actual: i64::from(*hz),
-                    });
-                }
+                Self::validate_refresh_rate(*hz)?;
                 Ok(None)
             }
             AutomationAction::Delay { ms } => {
-                if *ms > AUTOMATION_DELAY_MAX_MS {
-                    return Err(PolicyError::OutOfRange {
-                        field: "delay_ms".to_string(),
-                        min: 0,
-                        max: i64::from(AUTOMATION_DELAY_MAX_MS),
-                        actual: i64::from(*ms),
-                    });
-                }
+                Self::validate_delay_ms(*ms)?;
                 Ok(None)
             }
             AutomationAction::Notify { title, .. } => {
-                if title.trim().is_empty() {
-                    return Err(PolicyError::InvalidValue {
-                        field: "title".to_string(),
-                        reason: "must not be empty".to_string(),
-                    });
-                }
+                Self::validate_non_empty("title", title)?;
                 Ok(None)
             }
             AutomationAction::RunCommand { command, .. } => {
-                if command.trim().is_empty() {
-                    return Err(PolicyError::InvalidValue {
-                        field: "command".to_string(),
-                        reason: "must not be empty".to_string(),
-                    });
-                }
+                Self::validate_non_empty("command", command)?;
                 Ok(None)
             }
             AutomationAction::GpuMode { .. }
@@ -304,23 +377,17 @@ impl PolicyEngine {
         }
     }
 
+    /// Validates a quick action and all of its steps against `config` and `source`.
+    ///
+    /// # Errors
+    /// Returns [`PolicyError`] if the quick action's `id`/`name` is empty or any step is invalid.
     pub fn validate_quick_action(
         config: &AppConfig,
         source: PowerSource,
         quick_action: &QuickAction,
     ) -> Result<Vec<PolicyWarning>, PolicyError> {
-        if quick_action.id.trim().is_empty() {
-            return Err(PolicyError::InvalidValue {
-                field: "quick_action_id".to_string(),
-                reason: "must not be empty".to_string(),
-            });
-        }
-        if quick_action.name.trim().is_empty() {
-            return Err(PolicyError::InvalidValue {
-                field: "quick_action_name".to_string(),
-                reason: "must not be empty".to_string(),
-            });
-        }
+        Self::validate_non_empty("quick_action_id", &quick_action.id)?;
+        Self::validate_non_empty("quick_action_name", &quick_action.name)?;
 
         let mut warnings = Vec::new();
         for action in &quick_action.actions {
@@ -340,58 +407,19 @@ impl PolicyEngine {
                 *percent = (*percent).clamp(DISPLAY_SCALE_MIN_PERCENT, DISPLAY_SCALE_MAX_PERCENT);
             }
             AutomationAction::DisplayResolution { width, height } => {
-                if *width == 0 {
-                    return Err(PolicyError::OutOfRange {
-                        field: "resolution_width".to_string(),
-                        min: 1,
-                        max: i64::from(u32::MAX),
-                        actual: 0,
-                    });
-                }
-                if *height == 0 {
-                    return Err(PolicyError::OutOfRange {
-                        field: "resolution_height".to_string(),
-                        min: 1,
-                        max: i64::from(u32::MAX),
-                        actual: 0,
-                    });
-                }
+                Self::validate_display_resolution(*width, *height)?;
             }
             AutomationAction::DisplayRefreshRate { hz } => {
-                if *hz == 0 || *hz > 500 {
-                    return Err(PolicyError::OutOfRange {
-                        field: "refresh_hz".to_string(),
-                        min: 1,
-                        max: 500,
-                        actual: i64::from(*hz),
-                    });
-                }
+                Self::validate_refresh_rate(*hz)?;
             }
             AutomationAction::Delay { ms } => {
-                if *ms > AUTOMATION_DELAY_MAX_MS {
-                    return Err(PolicyError::OutOfRange {
-                        field: "delay_ms".to_string(),
-                        min: 0,
-                        max: i64::from(AUTOMATION_DELAY_MAX_MS),
-                        actual: i64::from(*ms),
-                    });
-                }
+                Self::validate_delay_ms(*ms)?;
             }
             AutomationAction::Notify { title, .. } => {
-                if title.trim().is_empty() {
-                    return Err(PolicyError::InvalidValue {
-                        field: "title".to_string(),
-                        reason: "must not be empty".to_string(),
-                    });
-                }
+                Self::validate_non_empty("title", title)?;
             }
             AutomationAction::RunCommand { command, .. } => {
-                if command.trim().is_empty() {
-                    return Err(PolicyError::InvalidValue {
-                        field: "command".to_string(),
-                        reason: "must not be empty".to_string(),
-                    });
-                }
+                Self::validate_non_empty("command", command)?;
             }
             // Allow PowerMode::Custom / ApplyPreset in config rules & QuickActions;
             // runtime enforces J2CN battery block + skip + warning during execution.
@@ -407,6 +435,12 @@ impl PolicyEngine {
         Ok(())
     }
 
+    /// Validates and normalizes a complete [`AppConfig`], ensuring default presets exist,
+    /// clamping soft limits, deduplicating rule/quick-action IDs, and validating fan curves
+    /// and automation parameters.
+    ///
+    /// # Errors
+    /// Returns [`PolicyError`] if any preset, fan curve, automation rule, or quick action is invalid.
     pub fn validate_config(config: &AppConfig) -> Result<AppConfig, PolicyError> {
         let mut sanitized = config.clone();
         ensure_default_presets(&mut sanitized);
@@ -432,38 +466,11 @@ impl PolicyEngine {
 
             let trimmed = rule.id.trim();
             let base = if trimmed.is_empty() {
-                match &rule.trigger {
-                    AutomationTrigger::AcConnected => "ac_connected",
-                    AutomationTrigger::BatteryDisconnected => "battery_disconnected",
-                    AutomationTrigger::AcFullConnected => "ac_full_connected",
-                    AutomationTrigger::AcLowWattageConnected => "ac_low_wattage_connected",
-                    AutomationTrigger::OnResume => "on_resume",
-                    AutomationTrigger::BatteryPercentBelow { .. } => "battery_below",
-                    AutomationTrigger::BatteryPercentAbove { .. } => "battery_above",
-                    AutomationTrigger::ExternalDisplayConnected => "external_display_connected",
-                    AutomationTrigger::ExternalDisplayDisconnected => {
-                        "external_display_disconnected"
-                    }
-                    AutomationTrigger::ProcessStarted { .. } => "process_started",
-                    AutomationTrigger::ProcessStopped { .. } => "process_stopped",
-                }
-                .to_string()
+                Self::default_rule_id(&rule.trigger)
             } else {
-                trimmed.to_string()
+                trimmed
             };
-
-            let mut candidate = base.clone();
-            if !seen_rule_ids.insert(candidate.clone()) {
-                let mut suffix = idx;
-                loop {
-                    candidate = format!("{base}_{suffix}");
-                    if seen_rule_ids.insert(candidate.clone()) {
-                        break;
-                    }
-                    suffix += 1;
-                }
-            }
-            rule.id = candidate;
+            rule.id = Self::deduplicate_id(&mut seen_rule_ids, base, idx);
 
             for action in &mut rule.actions {
                 Self::sanitize_config_action(action)?;
@@ -472,35 +479,12 @@ impl PolicyEngine {
 
         let mut seen_quick_action_ids = HashSet::new();
         for (idx, qa) in sanitized.quick_actions.iter_mut().enumerate() {
-            let trimmed_id = qa.id.trim();
-            if trimmed_id.is_empty() {
-                return Err(PolicyError::InvalidValue {
-                    field: "quick_action_id".to_string(),
-                    reason: "must not be empty".to_string(),
-                });
-            }
-            let trimmed_name = qa.name.trim();
-            if trimmed_name.is_empty() {
-                return Err(PolicyError::InvalidValue {
-                    field: "quick_action_name".to_string(),
-                    reason: "must not be empty".to_string(),
-                });
-            }
+            Self::validate_non_empty("quick_action_id", &qa.id)?;
+            Self::validate_non_empty("quick_action_name", &qa.name)?;
 
-            let base = trimmed_id.to_string();
-            let mut candidate = base.clone();
-            if !seen_quick_action_ids.insert(candidate.clone()) {
-                let mut suffix = idx;
-                loop {
-                    candidate = format!("{base}_{suffix}");
-                    if seen_quick_action_ids.insert(candidate.clone()) {
-                        break;
-                    }
-                    suffix += 1;
-                }
-            }
-            qa.id = candidate;
-            qa.name = trimmed_name.to_string();
+            let base = qa.id.trim().to_string();
+            qa.id = Self::deduplicate_id(&mut seen_quick_action_ids, &base, idx);
+            qa.name = qa.name.trim().to_string();
 
             for action in &mut qa.actions {
                 Self::sanitize_config_action(action)?;
@@ -519,6 +503,7 @@ pub struct PowerSourceDebouncer {
 }
 
 impl PowerSourceDebouncer {
+    #[must_use]
     pub fn new(initial_source: PowerSource, debounce_ms: u64) -> Self {
         Self {
             stable_source: initial_source,
@@ -527,6 +512,7 @@ impl PowerSourceDebouncer {
         }
     }
 
+    #[must_use]
     pub fn stable_source(&self) -> PowerSource {
         self.stable_source
     }
@@ -578,6 +564,7 @@ pub struct ThermalGuard {
 }
 
 impl ThermalGuard {
+    #[must_use]
     pub fn new(config: ThermalGuardConfig) -> Self {
         Self {
             config,
@@ -587,10 +574,12 @@ impl ThermalGuard {
         }
     }
 
+    #[must_use]
     pub fn step(&self) -> u8 {
         self.step
     }
 
+    #[must_use]
     pub fn config(&self) -> &ThermalGuardConfig {
         &self.config
     }
@@ -632,10 +621,9 @@ impl ThermalGuard {
         let hot = cpu_temp_c >= self.config.cpu_trigger_c
             || gpu_temp_c.is_some_and(|g| g >= self.config.gpu_trigger_c);
 
-        let cool_cpu = cpu_temp_c < (self.config.cpu_trigger_c - self.config.hysteresis_c);
-        let cool_gpu = gpu_temp_c
-            .is_none_or(|g| g < (self.config.gpu_trigger_c - self.config.hysteresis_c));
-        let cool = cool_cpu && cool_gpu;
+        let cool = cpu_temp_c < (self.config.cpu_trigger_c - self.config.hysteresis_c)
+            && gpu_temp_c
+                .is_none_or(|g| g < (self.config.gpu_trigger_c - self.config.hysteresis_c));
 
         if hot {
             self.cool_since_ms = None;
@@ -652,7 +640,7 @@ impl ThermalGuard {
                     self.hot_since_ms = Some(now_ms);
                     return Some(ThermalGuardTransition::SteppedDown {
                         step: self.step,
-                        reduction_w: (self.step as u32).saturating_mul(self.config.step_w),
+                        reduction_w: u32::from(self.step).saturating_mul(self.config.step_w),
                     });
                 }
             } else {
@@ -673,7 +661,7 @@ impl ThermalGuard {
                     self.cool_since_ms = if self.step > 0 { Some(now_ms) } else { None };
                     return Some(ThermalGuardTransition::Recovered {
                         step: self.step,
-                        reduction_w: (self.step as u32).saturating_mul(self.config.step_w),
+                        reduction_w: u32::from(self.step).saturating_mul(self.config.step_w),
                     });
                 }
             } else {
@@ -691,6 +679,7 @@ impl ThermalGuard {
 /// Applies the active Thermal Guard reduction on top of `baseline`.
 /// When `step == 0`, returns `baseline` unmodified (so `None` stays `None`,
 /// instructing the caller to call `clear_soft_limits()`).
+#[must_use]
 pub fn apply_thermal_guard_reduction(
     baseline: Option<SoftLimits>,
     step: u8,
@@ -701,7 +690,7 @@ pub fn apply_thermal_guard_reduction(
     }
 
     let base = baseline.unwrap_or(DEFAULT_FULL_BASELINE);
-    let reduction = (step as u32).saturating_mul(step_w);
+    let reduction = u32::from(step).saturating_mul(step_w);
 
     let cpu_pl1_w = base
         .cpu_pl1_w
@@ -1168,7 +1157,7 @@ mod tests {
                 actions: vec![AutomationAction::DisplayScale { percent: 150 }],
             },
             AutomationRule {
-                id: "".to_string(),
+                id: String::new(),
                 trigger: AutomationTrigger::BatteryDisconnected,
                 enabled: true,
                 run_on_startup: true,
@@ -1494,7 +1483,7 @@ mod tests {
                 &cfg,
                 PowerSource::AcFull,
                 &AutomationAction::RunCommand {
-                    command: "".to_string(),
+                    command: String::new(),
                     args: vec![],
                 }
             ),
@@ -1515,7 +1504,7 @@ mod tests {
         // validate_config clamps DisplayScale > 300 to 300 and rejects bad trigger / delay / empty QuickAction.
         let mut scale_cfg = AppConfig::default();
         scale_cfg.automation.rules = vec![AutomationRule {
-            id: "".to_string(),
+            id: String::new(),
             trigger: AutomationTrigger::AcFullConnected,
             enabled: true,
             run_on_startup: false,
@@ -1544,6 +1533,55 @@ mod tests {
     fn new_toggles_and_hardware_backend_defaults_work() {
         use crate::backend::{BackendError, Capabilities, HardwareBackend};
         use crate::models::{DeviceInfo, GpuWorkingMode, KeyboardBacklight, Telemetry};
+
+        struct MinimalBackend;
+        impl HardwareBackend for MinimalBackend {
+            fn capabilities(&self) -> Capabilities {
+                Capabilities {
+                    model_name: "Test Legion".to_string(),
+                    ..Default::default()
+                }
+            }
+            fn read_telemetry(&self) -> Result<Telemetry, BackendError> {
+                Ok(Telemetry::default())
+            }
+            fn power_mode(&self) -> Result<PowerMode, BackendError> {
+                Ok(PowerMode::Balanced)
+            }
+            fn set_power_mode(&self, _mode: PowerMode) -> Result<(), BackendError> {
+                Ok(())
+            }
+            fn toggles(&self) -> Result<ToggleStates, BackendError> {
+                Ok(ToggleStates::default())
+            }
+            fn set_toggle(&self, _toggle: Toggle, _on: bool) -> Result<(), BackendError> {
+                Ok(())
+            }
+            fn fan_curve(&self) -> Result<FanCurve, BackendError> {
+                Ok(FanCurve::default())
+            }
+            fn set_fan_curve(&self, _curve: &FanCurve) -> Result<(), BackendError> {
+                Ok(())
+            }
+            fn set_soft_limits(&self, _limits: &SoftLimits) -> Result<(), BackendError> {
+                Ok(())
+            }
+            fn clear_soft_limits(&self) -> Result<(), BackendError> {
+                Ok(())
+            }
+            fn keyboard_backlight(&self) -> Result<KeyboardBacklight, BackendError> {
+                Ok(KeyboardBacklight::Off)
+            }
+            fn set_keyboard_backlight(&self, _level: KeyboardBacklight) -> Result<(), BackendError> {
+                Ok(())
+            }
+            fn gpu_mode(&self) -> Result<GpuWorkingMode, BackendError> {
+                Ok(GpuWorkingMode::Hybrid)
+            }
+            fn set_gpu_mode(&self, _mode: GpuWorkingMode) -> Result<(), BackendError> {
+                Ok(())
+            }
+        }
 
         let mut toggles = ToggleStates::default();
         let all_toggles = [
@@ -1600,55 +1638,6 @@ mod tests {
         assert!(caps.supports_toggle(Toggle::CameraPower));
         assert!(caps.supports_toggle(Toggle::LidLogoLight));
         assert!(!caps.supports_toggle(Toggle::Conservation));
-
-        struct MinimalBackend;
-        impl HardwareBackend for MinimalBackend {
-            fn capabilities(&self) -> Capabilities {
-                Capabilities {
-                    model_name: "Test Legion".to_string(),
-                    ..Default::default()
-                }
-            }
-            fn read_telemetry(&self) -> Result<Telemetry, BackendError> {
-                Ok(Telemetry::default())
-            }
-            fn power_mode(&self) -> Result<PowerMode, BackendError> {
-                Ok(PowerMode::Balanced)
-            }
-            fn set_power_mode(&self, _mode: PowerMode) -> Result<(), BackendError> {
-                Ok(())
-            }
-            fn toggles(&self) -> Result<ToggleStates, BackendError> {
-                Ok(ToggleStates::default())
-            }
-            fn set_toggle(&self, _toggle: Toggle, _on: bool) -> Result<(), BackendError> {
-                Ok(())
-            }
-            fn fan_curve(&self) -> Result<FanCurve, BackendError> {
-                Ok(FanCurve::default())
-            }
-            fn set_fan_curve(&self, _curve: &FanCurve) -> Result<(), BackendError> {
-                Ok(())
-            }
-            fn set_soft_limits(&self, _limits: &SoftLimits) -> Result<(), BackendError> {
-                Ok(())
-            }
-            fn clear_soft_limits(&self) -> Result<(), BackendError> {
-                Ok(())
-            }
-            fn keyboard_backlight(&self) -> Result<KeyboardBacklight, BackendError> {
-                Ok(KeyboardBacklight::Off)
-            }
-            fn set_keyboard_backlight(&self, _level: KeyboardBacklight) -> Result<(), BackendError> {
-                Ok(())
-            }
-            fn gpu_mode(&self) -> Result<GpuWorkingMode, BackendError> {
-                Ok(GpuWorkingMode::Hybrid)
-            }
-            fn set_gpu_mode(&self, _mode: GpuWorkingMode) -> Result<(), BackendError> {
-                Ok(())
-            }
-        }
 
         let backend = MinimalBackend;
         assert_eq!(

@@ -1,4 +1,4 @@
-import { api } from "../api";
+import { api } from "../api.ts";
 import type {
   DeviceState,
   GpuWorkingMode,
@@ -7,9 +7,9 @@ import type {
   PresetId,
   Toggle,
 } from "../bindings";
+import { el, mountStaticHtml, svgEl } from "../dom.ts";
 import {
   applyCommandOutcome,
-  escapeHtml,
   formatBatteryHealth,
   formatClockTime,
   formatDrainRange,
@@ -24,14 +24,14 @@ import {
   humanThermalTone,
   humanWarningMessage,
   powerModeBlockReason,
-} from "../humanize";
+} from "../humanize.ts";
 import {
   MAX_TELEMETRY_HISTORY,
   store,
   type StoreState,
   type TelemetrySample,
-} from "../store";
-import { showToast } from "../toast";
+} from "../store.ts";
+import { showToast } from "../toast.ts";
 
 type PodId = "cpu" | "gpu" | "battery" | "kbd";
 type SageMetric = "temp" | "power";
@@ -51,8 +51,8 @@ function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
 }
 
-function buildHalfDialTicksSvg(): string {
-  const lines: string[] = [];
+function buildHalfDialTickNodes(): SVGLineElement[] {
+  const lines: SVGLineElement[] = [];
   const total = 36;
   for (let i = 0; i <= total; i++) {
     const theta = Math.PI * (1 - i / total);
@@ -65,13 +65,21 @@ function buildHalfDialTicksSvg(): string {
     const y2 = DIAL_CY - r2 * Math.sin(theta);
     const stroke = isMajor ? "rgba(34, 37, 39, 0.28)" : "rgba(34, 37, 39, 0.14)";
     lines.push(
-      `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${stroke}" stroke-width="${isMajor ? "1.3" : "1"}" stroke-linecap="round" />`
+      svgEl("line", {
+        x1: x1.toFixed(1),
+        y1: y1.toFixed(1),
+        x2: x2.toFixed(1),
+        y2: y2.toFixed(1),
+        stroke,
+        "stroke-width": isMajor ? "1.3" : "1",
+        "stroke-linecap": "round",
+      })
     );
   }
-  return lines.join("");
+  return lines;
 }
 
-function buildHalfDialWedgePath(ratio: number): string {
+export function buildHalfDialWedgePath(ratio: number): string {
   const r = clamp(ratio, 0, 1);
   if (r <= 0.005) return "";
   const theta = Math.PI * (1 - r);
@@ -97,7 +105,7 @@ function buildHalfDialWedgePath(ratio: number): string {
   ].join(" ");
 }
 
-function buildHalfDialArcPath(ratio: number): string {
+export function buildHalfDialArcPath(ratio: number): string {
   const r = clamp(ratio, 0, 1);
   if (r <= 0.005) return "";
   const theta = Math.PI * (1 - r);
@@ -108,10 +116,10 @@ function buildHalfDialArcPath(ratio: number): string {
   return `M ${sx.toFixed(2)} ${sy.toFixed(2)} A ${DIAL_R_OUTER} ${DIAL_R_OUTER} 0 0 1 ${ex.toFixed(2)} ${ey.toFixed(2)}`;
 }
 
-function buildHubTicksSvg(): string {
+function buildHubTickNodes(): SVGLineElement[] {
   const cx = 118;
   const cy = 118;
-  const lines: string[] = [];
+  const lines: SVGLineElement[] = [];
   const total = 72;
   for (let i = 0; i < total; i++) {
     const theta = (i / total) * Math.PI * 2 - Math.PI / 2;
@@ -124,40 +132,51 @@ function buildHubTicksSvg(): string {
     const y2 = cy + r2 * Math.sin(theta);
     const stroke = isMajor ? "rgba(34, 37, 39, 0.34)" : "rgba(34, 37, 39, 0.16)";
     lines.push(
-      `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${stroke}" stroke-width="${isMajor ? "1.3" : "1"}" stroke-linecap="round" />`
+      svgEl("line", {
+        x1: x1.toFixed(1),
+        y1: y1.toFixed(1),
+        x2: x2.toFixed(1),
+        y2: y2.toFixed(1),
+        stroke,
+        "stroke-width": isMajor ? "1.3" : "1",
+        "stroke-linecap": "round",
+      })
     );
   }
-  return lines.join("");
+  return lines;
 }
 
-function buildPodTicksHtml(podId: PodId): string {
-  const bars: string[] = [];
-  for (let i = 0; i < POD_TICK_COUNT; i++) {
-    bars.push(`<span class="pod__tick-bar" data-pod-tick="${podId}-${i}"></span>`);
-  }
-  return `<span class="pod__ticks" aria-hidden="true">${bars.join("")}</span>`;
+function createLockIconSvg(): SVGSVGElement {
+  return svgEl(
+    "svg",
+    {
+      class: "mode-arc-lock hidden",
+      "data-el": "custom-lock-icon",
+      width: 13,
+      height: 13,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      "aria-hidden": "true",
+    },
+    svgEl("rect", {
+      x: 5,
+      y: 11,
+      width: 14,
+      height: 9.5,
+      rx: 2.5,
+      stroke: "currentColor",
+      "stroke-width": "1.8",
+    }),
+    svgEl("path", {
+      d: "M8.5 11V7.8a3.5 3.5 0 0 1 7 0V11",
+      stroke: "currentColor",
+      "stroke-width": "1.8",
+      "stroke-linecap": "round",
+    })
+  );
 }
 
-function chevronSvg(): string {
-  return `<svg class="pod__chevron" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-    <path d="M5.5 7.5L10 12l4.5-4.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
-  </svg>`;
-}
-
-function resetIconSvg(): string {
-  return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-    <path d="M3.5 12a8.5 8.5 0 1 0 2.5-6M3.5 4.5v4h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-  </svg>`;
-}
-
-function lockIconSvg(): string {
-  return `<svg class="mode-arc-lock hidden" data-el="custom-lock-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-    <rect x="5" y="11" width="14" height="9.5" rx="2.5" stroke="currentColor" stroke-width="1.8" />
-    <path d="M8.5 11V7.8a3.5 3.5 0 0 1 7 0V11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-  </svg>`;
-}
-
-function buildSmoothCurvePaths(
+export function buildSmoothCurvePaths(
   points: Array<{ x: number; y: number }>,
   yTop: number,
   yBottom: number
@@ -195,40 +214,7 @@ function buildSmoothCurvePaths(
   return { lineD, areaD };
 }
 
-export class DashboardView {
-  private root: HTMLElement | null = null;
-  private busy = false;
-  private openPod: PodId | null = null;
-  private presetPopoverOpen = false;
-  private screenPopoverOpen = false;
-  private sageMetric: SageMetric = "temp";
-
-  private cpuPl1Draft = 40;
-  private cpuPl2Draft = 55;
-  private gpuDraftW = 80;
-  private brightnessDraft = 80;
-  private cpuDraftDirty = false;
-  private gpuDraftDirty = false;
-  private brightnessDraftDirty = false;
-
-  private lastHistoryRef: TelemetrySample[] | null = null;
-  private lastSageMetric: SageMetric | null = null;
-  private lastDialMaxW = 0;
-  private lastQuickActionsKey = "";
-  private sparkBars: HTMLDivElement[] = [];
-
-  private docClickHandler: ((ev: MouseEvent) => void) | null = null;
-  private docKeyHandler: ((ev: KeyboardEvent) => void) | null = null;
-
-  mount(root: HTMLElement): void {
-    this.detachGlobalListeners();
-    this.root = root;
-    this.lastHistoryRef = null;
-    this.lastSageMetric = null;
-    this.lastDialMaxW = 0;
-    this.lastQuickActionsKey = "";
-
-    root.innerHTML = `
+const DASHBOARD_LAYOUT_HTML = `
       <div class="bento-3col">
         <!-- LEFT COLUMN -->
         <div class="bento-col--left">
@@ -254,9 +240,10 @@ export class DashboardView {
                     <stop offset="100%" stop-color="#909D92" />
                   </linearGradient>
                 </defs>
-                ${buildHalfDialTicksSvg()}
+                <g data-el="half-dial-ticks"></g>
                 <path
-                  d="${buildHalfDialWedgePath(1)}"
+                  data-el="half-dial-bg"
+                  d=""
                   fill="#F2F3F1"
                   stroke="rgba(34, 37, 39, 0.06)"
                   stroke-width="1"
@@ -272,10 +259,10 @@ export class DashboardView {
                 />
                 <line
                   data-el="half-dial-needle"
-                  x1="${DIAL_CX - DIAL_R_INNER + 2}"
-                  y1="${DIAL_CY}"
-                  x2="${DIAL_CX - DIAL_R_OUTER - 15}"
-                  y2="${DIAL_CY}"
+                  x1="62"
+                  y1="112"
+                  x2="15"
+                  y2="112"
                   stroke="#222527"
                   stroke-width="1.6"
                   stroke-linecap="round"
@@ -310,9 +297,11 @@ export class DashboardView {
                   <span class="pod__title">Processor Limit</span>
                 </span>
                 <span class="pod__meta">
-                  ${buildPodTicksHtml("cpu")}
+                  <span class="pod__ticks" data-pod-ticks="cpu" aria-hidden="true"></span>
                   <span class="pod__value" data-el="pod-cpu-summary">Auto</span>
-                  ${chevronSvg()}
+                  <svg class="pod__chevron" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path d="M5.5 7.5L10 12l4.5-4.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
                 </span>
               </button>
               <div class="pod__body" id="pod-body-cpu">
@@ -374,7 +363,9 @@ export class DashboardView {
                     aria-label="Reset processor limit"
                     title="Reset processor limit"
                   >
-                    ${resetIconSvg()}
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                      <path d="M3.5 12a8.5 8.5 0 1 0 2.5-6M3.5 4.5v4h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
                   </button>
                 </div>
               </div>
@@ -393,9 +384,11 @@ export class DashboardView {
                   <span class="pod__title">Graphics Limit</span>
                 </span>
                 <span class="pod__meta">
-                  ${buildPodTicksHtml("gpu")}
+                  <span class="pod__ticks" data-pod-ticks="gpu" aria-hidden="true"></span>
                   <span class="pod__value" data-el="pod-gpu-summary">Auto</span>
-                  ${chevronSvg()}
+                  <svg class="pod__chevron" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path d="M5.5 7.5L10 12l4.5-4.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
                 </span>
               </button>
               <div class="pod__body" id="pod-body-gpu">
@@ -436,7 +429,9 @@ export class DashboardView {
                     aria-label="Reset graphics limit"
                     title="Reset graphics limit"
                   >
-                    ${resetIconSvg()}
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                      <path d="M3.5 12a8.5 8.5 0 1 0 2.5-6M3.5 4.5v4h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
                   </button>
                 </div>
 
@@ -446,17 +441,7 @@ export class DashboardView {
                     <span class="pod-section__title">Graphics Mode</span>
                     <span class="pod-section__val" data-el="gpu-mode-val">Hybrid</span>
                   </div>
-                  <div class="segmented-pill segmented-pill--wrap" role="group" aria-label="Graphics Mode">
-                    ${GPU_MODES.map(
-                      (m) => `
-                      <button
-                        type="button"
-                        class="segmented-pill__btn"
-                        data-gpu-mode="${m}"
-                        aria-pressed="false"
-                      >${humanGpuMode(m)}</button>`
-                    ).join("")}
-                  </div>
+                  <div class="segmented-pill segmented-pill--wrap" data-el="gpu-mode-group" role="group" aria-label="Graphics Mode"></div>
                   <p class="rule-note" style="margin: 0;">Switch takes effect after reboot</p>
                 </div>
 
@@ -496,9 +481,11 @@ export class DashboardView {
                   <span class="pod__title">Battery Care</span>
                 </span>
                 <span class="pod__meta">
-                  ${buildPodTicksHtml("battery")}
+                  <span class="pod__ticks" data-pod-ticks="battery" aria-hidden="true"></span>
                   <span class="pod__value" data-el="pod-battery-summary">Standard</span>
-                  ${chevronSvg()}
+                  <svg class="pod__chevron" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path d="M5.5 7.5L10 12l4.5-4.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
                 </span>
               </button>
               <div class="pod__body" id="pod-body-battery">
@@ -568,9 +555,11 @@ export class DashboardView {
                   <span class="pod__title">Keyboard Light</span>
                 </span>
                 <span class="pod__meta">
-                  ${buildPodTicksHtml("kbd")}
+                  <span class="pod__ticks" data-pod-ticks="kbd" aria-hidden="true"></span>
                   <span class="pod__value" data-el="pod-kbd-summary">--</span>
-                  ${chevronSvg()}
+                  <svg class="pod__chevron" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path d="M5.5 7.5L10 12l4.5-4.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
                 </span>
               </button>
               <div class="pod__body" id="pod-body-kbd">
@@ -613,17 +602,7 @@ export class DashboardView {
                 <div class="popover__header">
                   <span class="popover__title">Power Presets</span>
                 </div>
-                <div class="popover__body">
-                  ${PRESETS.map(
-                    (id) => `
-                    <button
-                      type="button"
-                      class="btn btn-option"
-                      data-preset="${id}"
-                      aria-pressed="false"
-                    >${humanPresetName(id)}</button>`
-                  ).join("")}
-
+                <div class="popover__body" data-el="preset-popover-body">
                   <div class="popover-section hidden" data-el="preset-qa-section">
                     <div class="popover-section__title">Quick Actions</div>
                     <div class="popover-qa-list" data-el="preset-qa-list"></div>
@@ -635,7 +614,7 @@ export class DashboardView {
             <div class="mode-hub__center">
               <div class="mode-hub__dial">
                 <svg class="mode-hub__svg" viewBox="0 0 236 236" aria-hidden="true">
-                  ${buildHubTicksSvg()}
+                  <g data-el="hub-ticks"></g>
                   <line
                     x1="118"
                     y1="14"
@@ -651,29 +630,7 @@ export class DashboardView {
                 <p class="mode-hub__summary" data-el="mode-summary">Waiting for power mode</p>
               </div>
 
-              <div class="mode-arc-tabs" role="group" aria-label="Power Modes">
-                ${MODES.map((mode) => {
-                  if (mode === "Custom") {
-                    return `<button
-                      type="button"
-                      class="mode-arc-tab"
-                      data-mode="Custom"
-                      aria-pressed="false"
-                    >
-                      <span>Custom</span>
-                      ${lockIconSvg()}
-                    </button>`;
-                  }
-                  return `<button
-                    type="button"
-                    class="mode-arc-tab"
-                    data-mode="${mode}"
-                    aria-pressed="false"
-                  >
-                    <span>${mode}</span>
-                  </button>`;
-                }).join("")}
-              </div>
+              <div class="mode-arc-tabs" data-el="mode-arc-tabs" role="group" aria-label="Power Modes"></div>
             </div>
 
             <div class="note-lock hidden" data-el="mode-policy-note" role="status" aria-live="polite"></div>
@@ -871,11 +828,122 @@ export class DashboardView {
           </section>
         </div>
       </div>
-    `;
+`;
 
+export class DashboardView {
+  private root: HTMLElement | null = null;
+  private busy = false;
+  private openPod: PodId | null = null;
+  private presetPopoverOpen = false;
+  private screenPopoverOpen = false;
+  private sageMetric: SageMetric = "temp";
+
+  private cpuPl1Draft = 40;
+  private cpuPl2Draft = 55;
+  private gpuDraftW = 80;
+  private brightnessDraft = 80;
+  private cpuDraftDirty = false;
+  private gpuDraftDirty = false;
+  private brightnessDraftDirty = false;
+
+  private lastHistoryRef: TelemetrySample[] | null = null;
+  private lastSageMetric: SageMetric | null = null;
+  private lastDialMaxW = 0;
+  private lastQuickActionsKey = "";
+  private sparkBars: HTMLDivElement[] = [];
+
+  private docClickHandler: ((ev: MouseEvent) => void) | null = null;
+  private docKeyHandler: ((ev: KeyboardEvent) => void) | null = null;
+
+  mount(root: HTMLElement): void {
+    this.detachGlobalListeners();
+    this.root = root;
+    this.lastHistoryRef = null;
+    this.lastSageMetric = null;
+    this.lastDialMaxW = 0;
+    this.lastQuickActionsKey = "";
+
+    mountStaticHtml(root, DASHBOARD_LAYOUT_HTML);
+    this.hydrateStaticControls(root);
     this.initSparklineBars();
     this.wireEvents();
     this.syncPodOpenClasses();
+  }
+
+  private hydrateStaticControls(root: HTMLElement): void {
+    root.querySelector<SVGGElement>('[data-el="half-dial-ticks"]')?.replaceChildren(
+      ...buildHalfDialTickNodes()
+    );
+    root
+      .querySelector<SVGPathElement>('[data-el="half-dial-bg"]')
+      ?.setAttribute("d", buildHalfDialWedgePath(1));
+    root
+      .querySelector<SVGGElement>('[data-el="hub-ticks"]')
+      ?.replaceChildren(...buildHubTickNodes());
+
+    for (const podId of ["cpu", "gpu", "battery", "kbd"] as const) {
+      const container = root.querySelector<HTMLElement>(`[data-pod-ticks="${podId}"]`);
+      if (!container) continue;
+      const bars = Array.from({ length: POD_TICK_COUNT }, (_, i) =>
+        el("span", { class: "pod__tick-bar", "data-pod-tick": `${podId}-${i}` })
+      );
+      container.replaceChildren(...bars);
+    }
+
+    const gpuGroup = root.querySelector<HTMLElement>('[data-el="gpu-mode-group"]');
+    gpuGroup?.replaceChildren(
+      ...GPU_MODES.map((m) =>
+        el(
+          "button",
+          {
+            type: "button",
+            class: "segmented-pill__btn",
+            "data-gpu-mode": m,
+            "aria-pressed": "false",
+          },
+          humanGpuMode(m)
+        )
+      )
+    );
+
+    const presetBody = root.querySelector<HTMLElement>('[data-el="preset-popover-body"]');
+    const qaSection = root.querySelector<HTMLElement>('[data-el="preset-qa-section"]');
+    if (presetBody) {
+      for (const id of PRESETS) {
+        const btn = el(
+          "button",
+          {
+            type: "button",
+            class: "btn btn-option",
+            "data-preset": id,
+            "aria-pressed": "false",
+          },
+          humanPresetName(id)
+        );
+        if (qaSection && qaSection.parentElement === presetBody) {
+          presetBody.insertBefore(btn, qaSection);
+        } else {
+          presetBody.appendChild(btn);
+        }
+      }
+    }
+
+    const modeTabs = root.querySelector<HTMLElement>('[data-el="mode-arc-tabs"]');
+    modeTabs?.replaceChildren(
+      ...MODES.map((mode) =>
+        el(
+          "button",
+          {
+            type: "button",
+            class: "mode-arc-tab",
+            "data-mode": mode,
+            "aria-pressed": "false",
+          },
+          el("span", undefined, mode),
+          mode === "Custom" ? createLockIconSvg() : null
+        )
+      )
+    );
   }
 
   private initSparklineBars(): void {
@@ -1344,19 +1412,24 @@ export class DashboardView {
 
     if (key !== this.lastQuickActionsKey) {
       this.lastQuickActionsKey = key;
-      list.innerHTML = quickActions
-        .map(
-          (qa) => `
-          <button
-            type="button"
-            class="btn btn-option popover-qa-btn"
-            data-run-qa="${escapeHtml(qa.id)}"
-          >
-            <span>${escapeHtml(qa.name)}</span>
-            <span class="badge badge--neutral">${qa.actions.length} step${qa.actions.length === 1 ? "" : "s"}</span>
-          </button>`
+      list.replaceChildren(
+        ...quickActions.map((qa) =>
+          el(
+            "button",
+            {
+              type: "button",
+              class: "btn btn-option popover-qa-btn",
+              "data-run-qa": qa.id,
+            },
+            el("span", undefined, qa.name),
+            el(
+              "span",
+              { class: "badge badge--neutral" },
+              `${qa.actions.length} step${qa.actions.length === 1 ? "" : "s"}`
+            )
+          )
         )
-        .join("");
+      );
     }
 
     list.querySelectorAll<HTMLButtonElement>("[data-run-qa]").forEach((btn) => {

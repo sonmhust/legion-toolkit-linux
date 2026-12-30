@@ -13,7 +13,7 @@ Native Linux hardware control, fan-curve tuning, battery optimization, and autom
 Download the latest `.deb` from [Releases](https://github.com/sonmhust/legion-toolkit-linux/releases) and install:
 
 ```bash
-sudo apt install ./legion-ctl_0.1.14_amd64.deb
+sudo apt install ./legion-ctl_0.1.17_amd64.deb
 ```
 
 The package installs `legion-daemon` (systemd service), `legion-cli`, `legion-gui`, udev rules, desktop/autostart entries, and the patched `legion-laptop` DKMS module.

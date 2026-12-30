@@ -229,10 +229,12 @@ impl LinuxBackend {
         }
     }
 
-    /// Restores EC fan control and OS power knobs to Lenovo factory defaults on
-    /// daemon shutdown/reboot so EC RAM never carries Linux's custom fan curve or
-    /// `minifancurve=0` across a warm reboot into Windows.
+    /// Restores EC fan control, RAPL power limits, and OS power knobs to Lenovo factory
+    /// defaults on daemon shutdown/reboot so EC RAM never carries Linux's custom fan curve
+    /// or `minifancurve=0` across a warm reboot into Windows, and daemon restarts on battery
+    /// never leave RAPL stuck at battery wattage.
     pub fn restore_ec_defaults_for_shutdown(&self) {
+        let _ = self.clear_soft_limits();
         if let Some(full) = self.fan_fullspeed_path() {
             let _ = Self::write_sysfs(&full, "0");
         }
@@ -249,24 +251,41 @@ impl LinuxBackend {
             }
         }
 
-        // Toggle power mode to an adjacent mode and back (mirroring legion-laptop.c's
-        // toggle_powermode()) so the EC firmware reloads its factory fan table from ROM
-        // into EC RAM. This is critical because legion_laptop's platform_driver has no
-        // .shutdown() callback on Linux reboot.
+        // Toggle power mode to an adjacent mode and always finish in Balanced
+        // (mirroring legion-laptop.c's toggle_powermode() with a 1500 ms settle delay).
+        // Hardware measurements on IT8227E (J2CN61WW) show the EC takes ~1.0–1.35 s to
+        // reload its full 10-point factory ROM fan table after a mode switch; sleeping
+        // only 350 ms leaves EC RAM half-loaded across a warm reboot into Windows.
         if let Ok(cur_mode) = self.power_mode() {
             let temp_mode = match cur_mode {
                 PowerMode::Quiet => PowerMode::Balanced,
                 _ => PowerMode::Quiet,
             };
-            let restore_mode = match cur_mode {
-                PowerMode::Custom => PowerMode::Balanced,
-                other => other,
-            };
-            if self.set_power_mode(temp_mode).is_ok() {
-                if self.allow_external_commands {
-                    std::thread::sleep(Duration::from_millis(350));
+            let final_mode = PowerMode::Balanced;
+            if temp_mode == final_mode {
+                // Currently Quiet: switch directly to Balanced and wait for full ROM reload.
+                if self.set_power_mode(final_mode).is_ok() && self.allow_external_commands {
+                    std::thread::sleep(Duration::from_millis(1500));
                 }
-                let _ = self.set_power_mode(restore_mode);
+            } else if self.set_power_mode(temp_mode).is_ok() {
+                if self.allow_external_commands {
+                    std::thread::sleep(Duration::from_millis(1500));
+                }
+                if self.set_power_mode(final_mode).is_ok() && self.allow_external_commands {
+                    std::thread::sleep(Duration::from_millis(1500));
+                }
+            }
+            if self.allow_external_commands {
+                let size_str = self
+                    .paths
+                    .legion_hwmon
+                    .as_ref()
+                    .and_then(|h| read_u32(&h.join("auto_points_size")))
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "n/a".to_string());
+                eprintln!(
+                    "legion-daemon: restored EC factory defaults for shutdown (mode={final_mode:?}, auto_points_size={size_str})"
+                );
             }
         }
 
@@ -2094,13 +2113,45 @@ fn build_capabilities(paths: &DiscoveredPaths, model_name: String) -> Capabiliti
 
 fn snapshot_power_limits(paths: &DiscoveredPaths) -> RaplSnapshot {
     let mut snap = RaplSnapshot::default();
+    let (fw_pl1_uw, fw_pl2_uw) = if let Some(ref lp) = paths.legion_platform {
+        let pl1 = read_u64(&lp.join("cpu_longterm_powerlimit"))
+            .filter(|&w| (15..=200).contains(&w))
+            .map(|w| w * 1_000_000);
+        let pl2 = read_u64(&lp.join("cpu_shortterm_powerlimit"))
+            .filter(|&w| (15..=250).contains(&w))
+            .map(|w| w * 1_000_000);
+        (pl1, pl2)
+    } else {
+        (None, None)
+    };
+
+    let resolve_domain = |dir: &Path| -> (Option<u64>, Option<u64>) {
+        let cur_pl1 = read_u64(&dir.join("constraint_0_power_limit_uw"));
+        let max_pl1 = read_u64(&dir.join("constraint_0_max_power_uw")).filter(|&v| v > 0);
+        let pl1 = cur_pl1.map(|cur| {
+            cur.max(max_pl1.unwrap_or(0))
+                .max(fw_pl1_uw.unwrap_or(0))
+        });
+
+        let cur_pl2 = read_u64(&dir.join("constraint_1_power_limit_uw"));
+        let max_pl2 = read_u64(&dir.join("constraint_1_max_power_uw")).filter(|&v| v > 0);
+        let pl2 = cur_pl2.map(|cur| {
+            cur.max(max_pl2.unwrap_or(0))
+                .max(fw_pl2_uw.unwrap_or(0))
+                .max(pl1.unwrap_or(0))
+        });
+        (pl1, pl2)
+    };
+
     if let Some(ref msr) = paths.rapl_msr {
-        snap.msr_pl1_uw = read_u64(&msr.join("constraint_0_power_limit_uw"));
-        snap.msr_pl2_uw = read_u64(&msr.join("constraint_1_power_limit_uw"));
+        let (pl1, pl2) = resolve_domain(msr);
+        snap.msr_pl1_uw = pl1;
+        snap.msr_pl2_uw = pl2;
     }
     if let Some(ref mmio) = paths.rapl_mmio {
-        snap.mmio_pl1_uw = read_u64(&mmio.join("constraint_0_power_limit_uw"));
-        snap.mmio_pl2_uw = read_u64(&mmio.join("constraint_1_power_limit_uw"));
+        let (pl1, pl2) = resolve_domain(mmio);
+        snap.mmio_pl1_uw = pl1;
+        snap.mmio_pl2_uw = pl2;
     }
     if let Some(ref lp) = paths.legion_platform {
         snap.gpu_ctgp_w = read_u32(&lp.join("gpu_ctgp_powerlimit"));
@@ -2192,7 +2243,15 @@ fn snapshot_battery_optimizer(root: &Path) -> BatteryOptimizerSnapshot {
     let hwp_path = join_root(root, "/sys/devices/system/cpu/intel_pstate/hwp_dynamic_boost");
     let hwp_dynamic_boost = read_trimmed(&hwp_path)
         .filter(|s| !s.is_empty())
-        .map(|orig| (hwp_path, orig));
+        .map(|orig| {
+            // If daemon started while on battery (hwp_dynamic_boost=0), still restore 1 on AC.
+            let ac_restore = if orig == "0" {
+                "1".to_string()
+            } else {
+                orig
+            };
+            (hwp_path, ac_restore)
+        });
 
     let mut epp_entries = Vec::new();
     for cpu_dir in sorted_dir_entries(&join_root(root, "/sys/devices/system/cpu")) {
@@ -2230,8 +2289,19 @@ fn snapshot_battery_optimizer(root: &Path) -> BatteryOptimizerSnapshot {
                 root,
                 &format!("/sys/devices/system/cpu/cpu{cpu_id}/cpufreq/scaling_max_freq"),
             );
-            let orig = read_trimmed(&path).filter(|s| s.parse::<u64>().is_ok())?;
-            Some((path, orig))
+            let hw_max_path = join_root(
+                root,
+                &format!("/sys/devices/system/cpu/cpu{cpu_id}/cpufreq/cpuinfo_max_freq"),
+            );
+            // Prefer hardware cpuinfo_max_freq so starting the daemon while TLP has
+            // no_turbo=1 (scaling_max_freq=2.3GHz) never poisons the AC restore ceiling.
+            let ac_restore = read_trimmed(&hw_max_path)
+                .filter(|s| s.parse::<u64>().is_ok())
+                .or_else(|| read_trimmed(&path).filter(|s| s.parse::<u64>().is_ok()))?;
+            if !path.exists() {
+                return None;
+            }
+            Some((path, ac_restore))
         })
         .collect();
 
@@ -3202,6 +3272,52 @@ mod tests {
         assert_eq!(
             sysfs.read("/sys/devices/system/cpu/cpu1/cpufreq/scaling_max_freq"),
             "4600000"
+        );
+    }
+
+    #[test]
+    fn daemon_started_on_battery_with_throttled_rapl_and_no_turbo_still_restores_full_ac() {
+        let sysfs = MockSysfsGuard::new("start_on_bat_restore_ac");
+        sysfs.populate_j2cn_kernel7(true, None);
+        // Simulate daemon restarting while on Battery (RAPL already capped 6W/9W, TLP no_turbo=1).
+        sysfs.write("/sys/class/power_supply/ADP0/online", "0\n");
+        sysfs.write("/sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw", "6000000\n");
+        sysfs.write("/sys/class/powercap/intel-rapl:0/constraint_0_max_power_uw", "45000000\n");
+        sysfs.write("/sys/class/powercap/intel-rapl:0/constraint_1_power_limit_uw", "9000000\n");
+        sysfs.write("/sys/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw", "6000000\n");
+        sysfs.write("/sys/class/powercap/intel-rapl-mmio:0/constraint_0_max_power_uw", "45000000\n");
+        sysfs.write("/sys/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw", "9000000\n");
+        sysfs.write("/sys/bus/platform/devices/legion/cpu_longterm_powerlimit", "60\n");
+        sysfs.write("/sys/bus/platform/devices/legion/cpu_shortterm_powerlimit", "135\n");
+        sysfs.write("/sys/devices/cpu_core/cpus", "0-1\n");
+        sysfs.write("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq", "4600000\n");
+        sysfs.write("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq", "2300000\n");
+        sysfs.write("/sys/devices/system/cpu/cpu1/cpufreq/cpuinfo_max_freq", "4600000\n");
+        sysfs.write("/sys/devices/system/cpu/cpu1/cpufreq/scaling_max_freq", "2300000\n");
+        sysfs.write("/sys/devices/system/cpu/intel_pstate/hwp_dynamic_boost", "0\n");
+
+        let backend = LinuxBackend::with_root(sysfs.root.clone()).unwrap();
+
+        // Plug in AC and clear soft limits -> must restore full 60W/135W, 4.6 GHz, and HWP boost=1.
+        sysfs.write("/sys/class/power_supply/ADP0/online", "1\n");
+        backend.clear_soft_limits().unwrap();
+        let _ = backend.read_telemetry().unwrap();
+
+        assert_eq!(
+            sysfs.read("/sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw"),
+            "60000000"
+        );
+        assert_eq!(
+            sysfs.read("/sys/class/powercap/intel-rapl:0/constraint_1_power_limit_uw"),
+            "135000000"
+        );
+        assert_eq!(
+            sysfs.read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"),
+            "4600000"
+        );
+        assert_eq!(
+            sysfs.read("/sys/devices/system/cpu/intel_pstate/hwp_dynamic_boost"),
+            "1"
         );
     }
 }

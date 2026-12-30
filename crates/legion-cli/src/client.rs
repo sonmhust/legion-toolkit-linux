@@ -40,8 +40,7 @@ impl fmt::Display for CliError {
             },
             Self::Protocol(msg) => write!(f, "IPC protocol error: {msg}"),
             Self::Daemon { code, message } => write!(f, "daemon error [{code}]: {message}"),
-            Self::Unsupported(msg) => write!(f, "{msg}"),
-            Self::ConfigFile(msg) => write!(f, "{msg}"),
+            Self::Unsupported(msg) | Self::ConfigFile(msg) => write!(f, "{msg}"),
         }
     }
 }
@@ -248,13 +247,15 @@ impl RpcCaller for IpcClient {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, CliError> {
-        if self.conn.is_none() {
-            self.conn = Some(StreamPair::connect(&self.target, IPC_TIMEOUT)?);
-        }
+        let pair = match self.conn {
+            Some(ref mut pair) => pair,
+            None => self
+                .conn
+                .insert(StreamPair::connect(&self.target, IPC_TIMEOUT)?),
+        };
         let id = self.next_id;
         self.next_id += 1;
 
-        let pair = self.conn.as_mut().expect("connection initialized above");
         exchange_json_line(&mut pair.reader, &mut pair.writer, id, method, params)
     }
 }

@@ -1,4 +1,4 @@
-import { api } from "../api";
+import { api } from "../api.ts";
 import type {
   AppConfig,
   FanCurve,
@@ -8,22 +8,22 @@ import type {
   PresetId,
   SoftLimits,
 } from "../bindings";
+import { el, mountStaticHtml, noteCallout, svgEl } from "../dom.ts";
 import {
   applyCommandOutcome,
   canonicalJson,
-  escapeHtml,
   humanPowerMode,
   humanPowerSource,
   humanPresetName,
   humanThermalGuard,
-} from "../humanize";
-import { store, type StoreState } from "../store";
-import { showToast } from "../toast";
+} from "../humanize.ts";
+import { store, type StoreState } from "../store.ts";
+import { showToast } from "../toast.ts";
 
 const SYSTEM_OVERHEAD_W = 25;
 const BUDGET_FACTOR = 0.95;
 
-function chargerWattageForPreset(id: PresetId): number | null {
+export function chargerWattageForPreset(id: PresetId): number | null {
   switch (id) {
     case "Full300W":
       return 300;
@@ -34,6 +34,8 @@ function chargerWattageForPreset(id: PresetId): number | null {
     case "C140W":
       return 140;
     case "BatterySaver":
+      return null;
+    default:
       return null;
   }
 }
@@ -116,61 +118,63 @@ function triggerDownload(filename: string, content: string, mime = "text/plain;c
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function validateFanCurveDraft(curve: FanCurve | null): string | null {
-  if (!curve) return null;
-  const pts = curve.points;
-  if (pts.length === 0 || pts.length > 10) {
-    return `Fan curve must have 1 to 10 points (currently ${pts.length}).`;
+function validatePointRange(pt: FanCurvePoint, num: number): string | null {
+  if (pt.accel < 2 || pt.accel > 5 || pt.decel < 2 || pt.decel > 5) {
+    return `Row ${num}: ramp accel and decel must stay between 2 and 5.`;
   }
-
-  for (let i = 0; i < pts.length; i++) {
-    const pt = pts[i];
-    const num = i + 1;
-    if (pt.accel < 2 || pt.accel > 5 || pt.decel < 2 || pt.decel > 5) {
-      return `Row ${num}: ramp accel and decel must stay between 2 and 5.`;
-    }
-    if (pt.fan1_rpm < 0 || pt.fan1_rpm > MAX_FAN_RPM || pt.fan2_rpm < 0 || pt.fan2_rpm > MAX_FAN_RPM) {
-      return `Row ${num}: fan speed must stay between 0 and ${MAX_FAN_RPM} RPM.`;
-    }
-    const temps = [
-      pt.cpu_min_c,
-      pt.cpu_max_c,
-      pt.gpu_min_c,
-      pt.gpu_max_c,
-      pt.ic_min_c,
-      pt.ic_max_c,
-    ];
-    if (temps.some((t) => t < 0 || t > SENTINEL_TEMP_C)) {
-      return `Row ${num}: temperatures must stay between 0°C and ${SENTINEL_TEMP_C}°C.`;
-    }
-    if (pt.cpu_min_c > pt.cpu_max_c) {
-      return `Row ${num}: CPU min (${pt.cpu_min_c}°C) cannot exceed CPU max (${pt.cpu_max_c}°C).`;
-    }
-    if (pt.gpu_min_c > pt.gpu_max_c) {
-      return `Row ${num}: GPU min (${pt.gpu_min_c}°C) cannot exceed GPU max (${pt.gpu_max_c}°C).`;
-    }
-    if (pt.ic_min_c > pt.ic_max_c) {
-      return `Row ${num}: IC min (${pt.ic_min_c}°C) cannot exceed IC max (${pt.ic_max_c}°C).`;
-    }
-    if (i > 0) {
-      const prev = pts[i - 1];
-      if (pt.fan1_rpm < prev.fan1_rpm || pt.fan2_rpm < prev.fan2_rpm) {
-        return `Row ${num}: fan speeds cannot drop below Row ${num - 1}.`;
-      }
-      if (
-        pt.cpu_max_c < prev.cpu_max_c ||
-        pt.cpu_min_c < prev.cpu_min_c ||
-        pt.gpu_max_c < prev.gpu_max_c ||
-        pt.gpu_min_c < prev.gpu_min_c ||
-        pt.ic_max_c < prev.ic_max_c ||
-        pt.ic_min_c < prev.ic_min_c
-      ) {
-        return `Row ${num}: temperature thresholds cannot drop below Row ${num - 1}.`;
-      }
-    }
+  if (
+    pt.fan1_rpm < 0 ||
+    pt.fan1_rpm > MAX_FAN_RPM ||
+    pt.fan2_rpm < 0 ||
+    pt.fan2_rpm > MAX_FAN_RPM
+  ) {
+    return `Row ${num}: fan speed must stay between 0 and ${MAX_FAN_RPM} RPM.`;
   }
+  const temps = [
+    pt.cpu_min_c,
+    pt.cpu_max_c,
+    pt.gpu_min_c,
+    pt.gpu_max_c,
+    pt.ic_min_c,
+    pt.ic_max_c,
+  ];
+  if (temps.some((t) => t < 0 || t > SENTINEL_TEMP_C)) {
+    return `Row ${num}: temperatures must stay between 0°C and ${SENTINEL_TEMP_C}°C.`;
+  }
+  if (pt.cpu_min_c > pt.cpu_max_c) {
+    return `Row ${num}: CPU min (${pt.cpu_min_c}°C) cannot exceed CPU max (${pt.cpu_max_c}°C).`;
+  }
+  if (pt.gpu_min_c > pt.gpu_max_c) {
+    return `Row ${num}: GPU min (${pt.gpu_min_c}°C) cannot exceed GPU max (${pt.gpu_max_c}°C).`;
+  }
+  if (pt.ic_min_c > pt.ic_max_c) {
+    return `Row ${num}: IC min (${pt.ic_min_c}°C) cannot exceed IC max (${pt.ic_max_c}°C).`;
+  }
+  return null;
+}
 
-  const last = pts[pts.length - 1];
+function validatePointMonotonicity(
+  prev: FanCurvePoint,
+  pt: FanCurvePoint,
+  num: number
+): string | null {
+  if (pt.fan1_rpm < prev.fan1_rpm || pt.fan2_rpm < prev.fan2_rpm) {
+    return `Row ${num}: fan speeds cannot drop below Row ${num - 1}.`;
+  }
+  const tempsDropped =
+    pt.cpu_max_c < prev.cpu_max_c ||
+    pt.cpu_min_c < prev.cpu_min_c ||
+    pt.gpu_max_c < prev.gpu_max_c ||
+    pt.gpu_min_c < prev.gpu_min_c ||
+    pt.ic_max_c < prev.ic_max_c ||
+    pt.ic_min_c < prev.ic_min_c;
+  if (tempsDropped) {
+    return `Row ${num}: temperature thresholds cannot drop below Row ${num - 1}.`;
+  }
+  return null;
+}
+
+function validateFinalSentinel(last: FanCurvePoint): string | null {
   if (
     last.cpu_max_c !== SENTINEL_TEMP_C ||
     last.gpu_max_c !== SENTINEL_TEMP_C ||
@@ -178,11 +182,30 @@ function validateFanCurveDraft(curve: FanCurve | null): string | null {
   ) {
     return "Final point must end at 127°C for CPU, GPU, and IC max temperatures.";
   }
-
   return null;
 }
 
-function buildSmoothBezierPath(
+export function validateFanCurveDraft(curve: FanCurve | null): string | null {
+  if (!curve) return null;
+  const pts = curve.points;
+  if (pts.length === 0 || pts.length > 10) {
+    return `Fan curve must have 1 to 10 points (currently ${pts.length}).`;
+  }
+
+  for (let i = 0; i < pts.length; i++) {
+    const num = i + 1;
+    const rangeErr = validatePointRange(pts[i], num);
+    if (rangeErr) return rangeErr;
+    if (i > 0) {
+      const monoErr = validatePointMonotonicity(pts[i - 1], pts[i], num);
+      if (monoErr) return monoErr;
+    }
+  }
+
+  return validateFinalSentinel(pts[pts.length - 1]);
+}
+
+export function buildSmoothBezierPath(
   coords: Array<{ x: number; y: number }>,
   minY: number,
   maxY: number
@@ -217,29 +240,7 @@ function buildSmoothBezierPath(
   return d;
 }
 
-export class TuningView {
-  private root: HTMLElement | null = null;
-  private presetDrafts: Preset[] | null = null;
-  private selectedPresetId: PresetId = "Soft170W";
-  private fanCurveDraft: FanCurve | null = null;
-  private selectedPointIdx = 0;
-  private selectedFan: 1 | 2 = 1;
-  private syncFans = false;
-  private activeDrag: { idx: number; fan: 1 | 2; pointerId: number } | null = null;
-  private currentChartMaxRpm = MAX_DRAG_RPM;
-  private lastCurveSvgKey = "";
-  private lastCpuTempKey = "";
-  private lastDriversKey = "";
-  private lastConflictsKey = "";
-
-  mount(root: HTMLElement): void {
-    this.root = root;
-    this.lastCurveSvgKey = "";
-    this.lastCpuTempKey = "";
-    this.lastDriversKey = "";
-    this.lastConflictsKey = "";
-
-    root.innerHTML = `
+const TUNING_LAYOUT_HTML = `
       <section class="bento-card" aria-labelledby="tuning-curve-title">
         <div class="card__header">
           <div class="card__heading">
@@ -453,7 +454,348 @@ export class TuningView {
           </div>
         </div>
       </details>
-    `;
+`;
+
+function buildPresetEditorDom(preset: Preset): HTMLDivElement {
+  const limits = preset.soft_limits;
+  const hasLimits = limits !== null;
+  const pl1 = limits?.cpu_pl1_w ?? 40;
+  const pl2 = limits?.cpu_pl2_w ?? 55;
+  const gpuEnabled = limits !== null && limits.gpu_w !== null;
+  const gpuW = limits?.gpu_w ?? 80;
+
+  const modes: PowerMode[] = ["Quiet", "Balanced", "Performance", "Custom"];
+  const refreshRates = [60, 120, 165];
+
+  return el(
+    "div",
+    { class: "form-grid" },
+    el(
+      "div",
+      { class: "form-field" },
+      el("label", { class: "form-label", for: "tuning-power-mode" }, "Power Mode"),
+      el(
+        "select",
+        { id: "tuning-power-mode", "data-field": "power_mode" },
+        ...modes.map((m) =>
+          el("option", { value: m, selected: preset.power_mode === m }, m)
+        )
+      )
+    ),
+    el(
+      "div",
+      { class: "form-field" },
+      el("label", { class: "form-label", for: "tuning-refresh-hz" }, "Screen Refresh"),
+      el(
+        "select",
+        { id: "tuning-refresh-hz", "data-field": "refresh_hz" },
+        ...refreshRates.map((hz) =>
+          el("option", { value: hz, selected: preset.refresh_hz === hz }, `${hz} Hz`)
+        )
+      )
+    ),
+    el(
+      "div",
+      { class: "form-field form-field--full" },
+      el(
+        "label",
+        { class: "pill-switch", for: "tuning-has-limits" },
+        el("input", {
+          type: "checkbox",
+          class: "pill-switch__input",
+          id: "tuning-has-limits",
+          "data-field": "has_limits",
+          checked: hasLimits,
+        }),
+        el("span", { class: "pill-switch__track", "aria-hidden": "true" }),
+        el(
+          "span",
+          { class: "pill-switch__label" },
+          "Apply custom processor and graphics caps (off uses hardware defaults)"
+        )
+      )
+    ),
+    el(
+      "div",
+      { class: "form-field form-field--full" },
+      el(
+        "div",
+        { class: "tick-slider" },
+        el(
+          "div",
+          { class: "tick-slider__top" },
+          el("label", { for: "tuning-pl1-range" }, "Sustained (PL1)"),
+          el("span", { class: "tick-slider__val", "data-el": "pl1-readout" }, hasLimits ? `${pl1} W` : "Auto")
+        ),
+        el("input", {
+          type: "range",
+          id: "tuning-pl1-range",
+          class: "tick-slider__input",
+          min: 5,
+          max: 115,
+          value: pl1,
+          "data-field": "pl1-range",
+          "aria-label": "Sustained processor limit PL1 in Watts",
+          disabled: !hasLimits,
+        }),
+        el(
+          "div",
+          { class: "tick-slider__labels" },
+          el("span", undefined, "5 W"),
+          el("span", undefined, "60 W"),
+          el("span", undefined, "115 W")
+        )
+      )
+    ),
+    el(
+      "div",
+      { class: "form-field form-field--full" },
+      el(
+        "div",
+        { class: "tick-slider" },
+        el(
+          "div",
+          { class: "tick-slider__top" },
+          el("label", { for: "tuning-pl2-range" }, "Boost (PL2)"),
+          el("span", { class: "tick-slider__val", "data-el": "pl2-readout" }, hasLimits ? `${pl2} W` : "Auto")
+        ),
+        el("input", {
+          type: "range",
+          id: "tuning-pl2-range",
+          class: "tick-slider__input",
+          min: pl1,
+          max: 115,
+          value: pl2,
+          "data-field": "pl2-range",
+          "aria-label": "Boost processor limit PL2 in Watts",
+          disabled: !hasLimits,
+        }),
+        el(
+          "div",
+          { class: "tick-slider__labels" },
+          el("span", { "data-el": "pl2-min-label" }, `${pl1} W`),
+          el("span", undefined, "60 W"),
+          el("span", undefined, "115 W")
+        )
+      ),
+      el("div", { class: "field-error hidden", "data-el": "pl2-err", role: "alert" })
+    ),
+    el(
+      "div",
+      { class: "form-field form-field--full" },
+      el(
+        "div",
+        { class: "tick-slider" },
+        el(
+          "div",
+          { class: "tick-slider__top" },
+          el(
+            "label",
+            { class: "pill-switch", for: "tuning-gpu-enabled" },
+            el("input", {
+              type: "checkbox",
+              class: "pill-switch__input",
+              id: "tuning-gpu-enabled",
+              "data-field": "gpu-enabled",
+              checked: gpuEnabled,
+              disabled: !hasLimits,
+            }),
+            el("span", { class: "pill-switch__track", "aria-hidden": "true" }),
+            el("span", { class: "pill-switch__label" }, "GPU Limit")
+          ),
+          el(
+            "span",
+            { class: "tick-slider__val", "data-el": "gpu-readout" },
+            hasLimits && gpuEnabled ? `${gpuW} W` : "Auto"
+          )
+        ),
+        el("input", {
+          type: "range",
+          class: "tick-slider__input",
+          min: 40,
+          max: 140,
+          value: gpuW,
+          "data-field": "gpu-range",
+          "aria-label": "Graphics power limit in Watts",
+          disabled: !hasLimits || !gpuEnabled,
+        }),
+        el(
+          "div",
+          { class: "tick-slider__labels" },
+          el("span", undefined, "40 W"),
+          el("span", undefined, "90 W"),
+          el("span", undefined, "140 W")
+        )
+      )
+    )
+  );
+}
+
+function buildAdvancedLimitsDom(preset: Preset): HTMLDivElement[] {
+  const limits = preset.soft_limits;
+  const hasLimits = limits !== null;
+  const pl1 = limits?.cpu_pl1_w ?? 40;
+  const pl2 = limits?.cpu_pl2_w ?? 55;
+  const gpuEnabled = limits !== null && limits.gpu_w !== null;
+  const gpuW = limits?.gpu_w ?? 80;
+
+  return [
+    el(
+      "div",
+      { class: "form-field" },
+      el("label", { class: "form-label", for: "tuning-pl1-num" }, "CPU PL1 (5 to 115 W)"),
+      el(
+        "div",
+        { class: "slider-row" },
+        el("input", {
+          type: "number",
+          id: "tuning-pl1-num",
+          class: "num-input-sm",
+          min: 5,
+          max: 115,
+          value: pl1,
+          "data-field": "pl1-num",
+          disabled: !hasLimits,
+        }),
+        el("span", { class: "unit-label" }, "W")
+      )
+    ),
+    el(
+      "div",
+      { class: "form-field" },
+      el("label", { class: "form-label", for: "tuning-pl2-num" }, "CPU PL2 (PL1 to 115 W)"),
+      el(
+        "div",
+        { class: "slider-row" },
+        el("input", {
+          type: "number",
+          id: "tuning-pl2-num",
+          class: "num-input-sm",
+          min: pl1,
+          max: 115,
+          value: pl2,
+          "data-field": "pl2-num",
+          disabled: !hasLimits,
+        }),
+        el("span", { class: "unit-label" }, "W")
+      )
+    ),
+    el(
+      "div",
+      { class: "form-field" },
+      el("label", { class: "form-label", for: "tuning-gpu-num" }, "GPU Limit (40 to 140 W)"),
+      el(
+        "div",
+        { class: "slider-row" },
+        el("input", {
+          type: "number",
+          id: "tuning-gpu-num",
+          class: "num-input-sm",
+          min: 40,
+          max: 140,
+          value: gpuW,
+          "data-field": "gpu-num",
+          disabled: !hasLimits || !gpuEnabled,
+        }),
+        el("span", { class: "unit-label" }, "W")
+      )
+    ),
+  ];
+}
+
+function buildCurveTableDom(points: FanCurvePoint[]): HTMLTableElement {
+  const headers = [
+    "#",
+    "Fan1 RPM",
+    "Fan2 RPM",
+    "CPU Min",
+    "CPU Max",
+    "GPU Min",
+    "GPU Max",
+    "IC Min",
+    "IC Max",
+    "Accel",
+    "Decel",
+  ];
+  const lastIdx = points.length - 1;
+
+  const numCell = (
+    idx: number,
+    col: keyof FanCurvePoint,
+    value: number,
+    min: number,
+    max: number,
+    ariaLabel: string,
+    step?: number,
+    disabled = false
+  ): HTMLTableCellElement =>
+    el(
+      "td",
+      undefined,
+      el("input", {
+        type: "number",
+        min,
+        max,
+        step,
+        "data-pt": idx,
+        "data-col": col,
+        value,
+        "aria-label": ariaLabel,
+        disabled,
+      })
+    );
+
+  const rows = points.map((pt, idx) => {
+    const isLast = idx === lastIdx;
+    const n = idx + 1;
+    return el(
+      "tr",
+      undefined,
+      el("td", undefined, n),
+      numCell(idx, "fan1_rpm", pt.fan1_rpm, 0, MAX_FAN_RPM, `Point ${n} Fan1 RPM`, 100),
+      numCell(idx, "fan2_rpm", pt.fan2_rpm, 0, MAX_FAN_RPM, `Point ${n} Fan2 RPM`, 100),
+      numCell(idx, "cpu_min_c", pt.cpu_min_c, 0, SENTINEL_TEMP_C, `Point ${n} CPU Min C`),
+      numCell(idx, "cpu_max_c", pt.cpu_max_c, 0, SENTINEL_TEMP_C, `Point ${n} CPU Max C`, undefined, isLast),
+      numCell(idx, "gpu_min_c", pt.gpu_min_c, 0, SENTINEL_TEMP_C, `Point ${n} GPU Min C`),
+      numCell(idx, "gpu_max_c", pt.gpu_max_c, 0, SENTINEL_TEMP_C, `Point ${n} GPU Max C`, undefined, isLast),
+      numCell(idx, "ic_min_c", pt.ic_min_c, 0, SENTINEL_TEMP_C, `Point ${n} IC Min C`),
+      numCell(idx, "ic_max_c", pt.ic_max_c, 0, SENTINEL_TEMP_C, `Point ${n} IC Max C`, undefined, isLast),
+      numCell(idx, "accel", pt.accel, 2, 5, `Point ${n} Accel`),
+      numCell(idx, "decel", pt.decel, 2, 5, `Point ${n} Decel`)
+    );
+  });
+
+  return el(
+    "table",
+    { class: "curve-table" },
+    el("thead", undefined, el("tr", undefined, ...headers.map((h) => el("th", undefined, h)))),
+    el("tbody", undefined, ...rows)
+  );
+}
+
+export class TuningView {
+  private root: HTMLElement | null = null;
+  private presetDrafts: Preset[] | null = null;
+  private selectedPresetId: PresetId = "Soft170W";
+  private fanCurveDraft: FanCurve | null = null;
+  private selectedPointIdx = 0;
+  private selectedFan: 1 | 2 = 1;
+  private syncFans = false;
+  private activeDrag: { idx: number; fan: 1 | 2; pointerId: number } | null = null;
+  private currentChartMaxRpm = MAX_DRAG_RPM;
+  private lastCurveSvgKey = "";
+  private lastCpuTempKey = "";
+  private lastDriversKey = "";
+  private lastConflictsKey = "";
+
+  mount(root: HTMLElement): void {
+    this.root = root;
+    this.lastCurveSvgKey = "";
+    this.lastCpuTempKey = "";
+    this.lastDriversKey = "";
+    this.lastConflictsKey = "";
+
+    mountStaticHtml(root, TUNING_LAYOUT_HTML);
 
     root.querySelectorAll<HTMLButtonElement>("[data-edit-preset]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -645,12 +987,13 @@ export class TuningView {
       this.lastDriversKey = driversKey;
       const driversEl = this.root.querySelector<HTMLElement>('[data-el="sys-drivers"]');
       if (driversEl) {
-        driversEl.innerHTML =
-          drivers.length === 0
-            ? `<span class="badge badge--neutral">None detected</span>`
-            : drivers
-                .map((d) => `<span class="badge badge--sage mono">${escapeHtml(d)}</span>`)
-                .join("");
+        if (drivers.length === 0) {
+          driversEl.replaceChildren(el("span", { class: "badge badge--neutral" }, "None detected"));
+        } else {
+          driversEl.replaceChildren(
+            ...drivers.map((d) => el("span", { class: "badge badge--sage mono" }, d))
+          );
+        }
       }
     }
 
@@ -666,19 +1009,22 @@ export class TuningView {
       this.lastConflictsKey = conflictsKey;
       const listEl = this.root.querySelector<HTMLElement>('[data-el="conflict-list"]');
       if (listEl) {
-        listEl.innerHTML = conflicts
-          .map((c) => {
+        listEl.replaceChildren(
+          ...conflicts.map((c) => {
             const label = c.version ? `${c.name} ${c.version}` : c.name;
-            return `
-            <div class="conflict-card">
-              <div class="conflict-card__head">
-                <strong class="mono">${escapeHtml(label)}</strong>
-                <span class="badge badge--warm">Potential conflict</span>
-              </div>
-              <p class="conflict-card__reason">${escapeHtml(c.reason)}</p>
-            </div>`;
+            return el(
+              "div",
+              { class: "conflict-card" },
+              el(
+                "div",
+                { class: "conflict-card__head" },
+                el("strong", { class: "mono" }, label),
+                el("span", { class: "badge badge--warm" }, "Potential conflict")
+              ),
+              el("p", { class: "conflict-card__reason" }, c.reason)
+            );
           })
-          .join("");
+        );
       }
     }
 
@@ -908,140 +1254,12 @@ export class TuningView {
 
     const preset = this.currentPreset();
     if (!preset) {
-      editor.innerHTML = `<div class="note-callout">Waiting for power settings...</div>`;
+      editor.replaceChildren(noteCallout("Waiting for power settings..."));
       this.updateBudgetIndicator(null);
       return;
     }
 
-    const limits = preset.soft_limits;
-    const hasLimits = limits !== null;
-    const pl1 = limits?.cpu_pl1_w ?? 40;
-    const pl2 = limits?.cpu_pl2_w ?? 55;
-    const gpuEnabled = limits !== null && limits.gpu_w !== null;
-    const gpuW = limits?.gpu_w ?? 80;
-
-    editor.innerHTML = `
-      <div class="form-grid">
-        <div class="form-field">
-          <label class="form-label" for="tuning-power-mode">Power Mode</label>
-          <select id="tuning-power-mode" data-field="power_mode">
-            <option value="Quiet" ${preset.power_mode === "Quiet" ? "selected" : ""}>Quiet</option>
-            <option value="Balanced" ${preset.power_mode === "Balanced" ? "selected" : ""}>Balanced</option>
-            <option value="Performance" ${preset.power_mode === "Performance" ? "selected" : ""}>Performance</option>
-            <option value="Custom" ${preset.power_mode === "Custom" ? "selected" : ""}>Custom</option>
-          </select>
-        </div>
-
-        <div class="form-field">
-          <label class="form-label" for="tuning-refresh-hz">Screen Refresh</label>
-          <select id="tuning-refresh-hz" data-field="refresh_hz">
-            <option value="60" ${preset.refresh_hz === 60 ? "selected" : ""}>60 Hz</option>
-            <option value="120" ${preset.refresh_hz === 120 ? "selected" : ""}>120 Hz</option>
-            <option value="165" ${preset.refresh_hz === 165 ? "selected" : ""}>165 Hz</option>
-          </select>
-        </div>
-
-        <div class="form-field form-field--full">
-          <label class="pill-switch" for="tuning-has-limits">
-            <input
-              type="checkbox"
-              class="pill-switch__input"
-              id="tuning-has-limits"
-              data-field="has_limits"
-              ${hasLimits ? "checked" : ""}
-            />
-            <span class="pill-switch__track" aria-hidden="true"></span>
-            <span class="pill-switch__label">Apply custom processor and graphics caps (off uses hardware defaults)</span>
-          </label>
-        </div>
-
-        <div class="form-field form-field--full">
-          <div class="tick-slider">
-            <div class="tick-slider__top">
-              <label for="tuning-pl1-range">Sustained (PL1)</label>
-              <span class="tick-slider__val" data-el="pl1-readout">${hasLimits ? `${pl1} W` : "Auto"}</span>
-            </div>
-            <input
-              type="range"
-              id="tuning-pl1-range"
-              class="tick-slider__input"
-              min="5"
-              max="115"
-              value="${pl1}"
-              data-field="pl1-range"
-              aria-label="Sustained processor limit PL1 in Watts"
-              ${!hasLimits ? "disabled" : ""}
-            />
-            <div class="tick-slider__labels">
-              <span>5 W</span>
-              <span>60 W</span>
-              <span>115 W</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="form-field form-field--full">
-          <div class="tick-slider">
-            <div class="tick-slider__top">
-              <label for="tuning-pl2-range">Boost (PL2)</label>
-              <span class="tick-slider__val" data-el="pl2-readout">${hasLimits ? `${pl2} W` : "Auto"}</span>
-            </div>
-            <input
-              type="range"
-              id="tuning-pl2-range"
-              class="tick-slider__input"
-              min="${pl1}"
-              max="115"
-              value="${pl2}"
-              data-field="pl2-range"
-              aria-label="Boost processor limit PL2 in Watts"
-              ${!hasLimits ? "disabled" : ""}
-            />
-            <div class="tick-slider__labels">
-              <span data-el="pl2-min-label">${pl1} W</span>
-              <span>60 W</span>
-              <span>115 W</span>
-            </div>
-          </div>
-          <div class="field-error hidden" data-el="pl2-err" role="alert"></div>
-        </div>
-
-        <div class="form-field form-field--full">
-          <div class="tick-slider">
-            <div class="tick-slider__top">
-              <label class="pill-switch" for="tuning-gpu-enabled">
-                <input
-                  type="checkbox"
-                  class="pill-switch__input"
-                  id="tuning-gpu-enabled"
-                  data-field="gpu-enabled"
-                  ${gpuEnabled ? "checked" : ""}
-                  ${!hasLimits ? "disabled" : ""}
-                />
-                <span class="pill-switch__track" aria-hidden="true"></span>
-                <span class="pill-switch__label">GPU Limit</span>
-              </label>
-              <span class="tick-slider__val" data-el="gpu-readout">${hasLimits && gpuEnabled ? `${gpuW} W` : "Auto"}</span>
-            </div>
-            <input
-              type="range"
-              class="tick-slider__input"
-              min="40"
-              max="140"
-              value="${gpuW}"
-              data-field="gpu-range"
-              aria-label="Graphics power limit in Watts"
-              ${!hasLimits || !gpuEnabled ? "disabled" : ""}
-            />
-            <div class="tick-slider__labels">
-              <span>40 W</span>
-              <span>90 W</span>
-              <span>140 W</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
+    editor.replaceChildren(buildPresetEditorDom(preset));
 
     const modeSel = editor.querySelector<HTMLSelectElement>('[data-field="power_mode"]');
     modeSel?.addEventListener("change", () => {
@@ -1093,69 +1311,11 @@ export class TuningView {
 
     const preset = this.currentPreset();
     if (!preset) {
-      wrap.innerHTML = `<div class="note-callout">Waiting for preset data...</div>`;
+      wrap.replaceChildren(noteCallout("Waiting for preset data..."));
       return;
     }
 
-    const limits = preset.soft_limits;
-    const hasLimits = limits !== null;
-    const pl1 = limits?.cpu_pl1_w ?? 40;
-    const pl2 = limits?.cpu_pl2_w ?? 55;
-    const gpuEnabled = limits !== null && limits.gpu_w !== null;
-    const gpuW = limits?.gpu_w ?? 80;
-
-    wrap.innerHTML = `
-      <div class="form-field">
-        <label class="form-label" for="tuning-pl1-num">CPU PL1 (5 to 115 W)</label>
-        <div class="slider-row">
-          <input
-            type="number"
-            id="tuning-pl1-num"
-            class="num-input-sm"
-            min="5"
-            max="115"
-            value="${pl1}"
-            data-field="pl1-num"
-            ${!hasLimits ? "disabled" : ""}
-          />
-          <span class="unit-label">W</span>
-        </div>
-      </div>
-
-      <div class="form-field">
-        <label class="form-label" for="tuning-pl2-num">CPU PL2 (PL1 to 115 W)</label>
-        <div class="slider-row">
-          <input
-            type="number"
-            id="tuning-pl2-num"
-            class="num-input-sm"
-            min="${pl1}"
-            max="115"
-            value="${pl2}"
-            data-field="pl2-num"
-            ${!hasLimits ? "disabled" : ""}
-          />
-          <span class="unit-label">W</span>
-        </div>
-      </div>
-
-      <div class="form-field">
-        <label class="form-label" for="tuning-gpu-num">GPU Limit (40 to 140 W)</label>
-        <div class="slider-row">
-          <input
-            type="number"
-            id="tuning-gpu-num"
-            class="num-input-sm"
-            min="40"
-            max="140"
-            value="${gpuW}"
-            data-field="gpu-num"
-            ${!hasLimits || !gpuEnabled ? "disabled" : ""}
-          />
-          <span class="unit-label">W</span>
-        </div>
-      </div>
-    `;
+    wrap.replaceChildren(...buildAdvancedLimitsDom(preset));
 
     const pl1Num = wrap.querySelector<HTMLInputElement>('[data-field="pl1-num"]');
     const pl2Num = wrap.querySelector<HTMLInputElement>('[data-field="pl2-num"]');
@@ -1685,51 +1845,11 @@ export class TuningView {
     const wrap = this.root.querySelector<HTMLElement>('[data-el="curve-table-wrap"]');
     if (!wrap) return;
     if (!this.fanCurveDraft) {
-      wrap.innerHTML = `<div class="note-callout">Waiting for fan curve data...</div>`;
+      wrap.replaceChildren(noteCallout("Waiting for fan curve data..."));
       return;
     }
 
-    const lastIdx = this.fanCurveDraft.points.length - 1;
-    const rows = this.fanCurveDraft.points
-      .map((pt, idx) => {
-        const isLast = idx === lastIdx;
-        return `
-      <tr>
-        <td>${idx + 1}</td>
-        <td><input type="number" min="0" max="10000" step="100" data-pt="${idx}" data-col="fan1_rpm" value="${pt.fan1_rpm}" aria-label="Point ${idx + 1} Fan1 RPM" /></td>
-        <td><input type="number" min="0" max="10000" step="100" data-pt="${idx}" data-col="fan2_rpm" value="${pt.fan2_rpm}" aria-label="Point ${idx + 1} Fan2 RPM" /></td>
-        <td><input type="number" min="0" max="127" data-pt="${idx}" data-col="cpu_min_c" value="${pt.cpu_min_c}" aria-label="Point ${idx + 1} CPU Min C" /></td>
-        <td><input type="number" min="0" max="127" data-pt="${idx}" data-col="cpu_max_c" value="${pt.cpu_max_c}" aria-label="Point ${idx + 1} CPU Max C" ${isLast ? "disabled" : ""} /></td>
-        <td><input type="number" min="0" max="127" data-pt="${idx}" data-col="gpu_min_c" value="${pt.gpu_min_c}" aria-label="Point ${idx + 1} GPU Min C" /></td>
-        <td><input type="number" min="0" max="127" data-pt="${idx}" data-col="gpu_max_c" value="${pt.gpu_max_c}" aria-label="Point ${idx + 1} GPU Max C" ${isLast ? "disabled" : ""} /></td>
-        <td><input type="number" min="0" max="127" data-pt="${idx}" data-col="ic_min_c" value="${pt.ic_min_c}" aria-label="Point ${idx + 1} IC Min C" /></td>
-        <td><input type="number" min="0" max="127" data-pt="${idx}" data-col="ic_max_c" value="${pt.ic_max_c}" aria-label="Point ${idx + 1} IC Max C" ${isLast ? "disabled" : ""} /></td>
-        <td><input type="number" min="2" max="5" data-pt="${idx}" data-col="accel" value="${pt.accel}" aria-label="Point ${idx + 1} Accel" /></td>
-        <td><input type="number" min="2" max="5" data-pt="${idx}" data-col="decel" value="${pt.decel}" aria-label="Point ${idx + 1} Decel" /></td>
-      </tr>`;
-      })
-      .join("");
-
-    wrap.innerHTML = `
-      <table class="curve-table">
-        <thead>
-          <tr>
-            <th>#</th>
-            <th>Fan1 RPM</th>
-            <th>Fan2 RPM</th>
-            <th>CPU Min</th>
-            <th>CPU Max</th>
-            <th>GPU Min</th>
-            <th>GPU Max</th>
-            <th>IC Min</th>
-            <th>IC Max</th>
-            <th>Accel</th>
-            <th>Decel</th>
-          </tr>
-        </thead>
-        <tbody>${rows}</tbody>
-      </table>
-    `;
+    wrap.replaceChildren(buildCurveTableDom(this.fanCurveDraft.points));
 
     wrap.querySelectorAll<HTMLInputElement>("input[data-pt]").forEach((inp) => {
       inp.addEventListener("change", () => {
@@ -1812,7 +1932,14 @@ export class TuningView {
     const plotH = h - padT - padB;
 
     if (pts.length === 0) {
-      wrap.innerHTML = `<svg class="curve-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="Fan Curve Chart"></svg>`;
+      wrap.replaceChildren(
+        svgEl("svg", {
+          class: "curve-svg",
+          viewBox: `0 0 ${w} ${h}`,
+          role: "img",
+          "aria-label": "Fan Curve Chart",
+        })
+      );
       return;
     }
 
@@ -1840,97 +1967,226 @@ export class TuningView {
         ? `${fan1Path} L ${fan1Coords[fan1Coords.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${fan1Coords[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`
         : "";
 
-    const gridLines = [0, 0.25, 0.5, 0.75, 1]
-      .map((frac) => {
-        const y = padT + plotH * (1 - frac);
-        const rpmLabel = Math.round(maxRpm * frac);
-        return `
-          <line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.28)" stroke-width="1" stroke-dasharray="3,3" />
-          <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" fill="#222527" font-size="11" font-weight="500" text-anchor="end">${rpmLabel}</text>
-        `;
-      })
-      .join("");
+    const gridNodes = [0, 0.25, 0.5, 0.75, 1].flatMap((frac) => {
+      const y = padT + plotH * (1 - frac);
+      const rpmLabel = Math.round(maxRpm * frac);
+      return [
+        svgEl("line", {
+          x1: padL,
+          y1: y.toFixed(1),
+          x2: w - padR,
+          y2: y.toFixed(1),
+          stroke: "rgba(255,255,255,0.28)",
+          "stroke-width": 1,
+          "stroke-dasharray": "3,3",
+        }),
+        svgEl(
+          "text",
+          {
+            x: padL - 8,
+            y: (y + 4).toFixed(1),
+            fill: "#222527",
+            "font-size": 11,
+            "font-weight": 500,
+            "text-anchor": "end",
+          },
+          String(rpmLabel)
+        ),
+      ];
+    });
 
-    const tempTicks = [0, 30, 60, 90, 110, 127]
-      .map((t) => {
-        const x = xForTemp(t);
-        return `
-          <line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="rgba(255,255,255,0.22)" stroke-width="1" stroke-dasharray="3,3" />
-          <text x="${x.toFixed(1)}" y="${h - 8}" fill="#222527" font-size="11" font-weight="500" text-anchor="middle">${t}°C</text>
-        `;
-      })
-      .join("");
+    const tempTickNodes = [0, 30, 60, 90, 110, 127].flatMap((t) => {
+      const x = xForTemp(t);
+      return [
+        svgEl("line", {
+          x1: x.toFixed(1),
+          y1: padT,
+          x2: x.toFixed(1),
+          y2: padT + plotH,
+          stroke: "rgba(255,255,255,0.22)",
+          "stroke-width": 1,
+          "stroke-dasharray": "3,3",
+        }),
+        svgEl(
+          "text",
+          {
+            x: x.toFixed(1),
+            y: h - 8,
+            fill: "#222527",
+            "font-size": 11,
+            "font-weight": 500,
+            "text-anchor": "middle",
+          },
+          `${t}°C`
+        ),
+      ];
+    });
 
-    const fan2Nodes = fan2Coords
-      .map((c, idx) => {
-        const active = idx === this.selectedPointIdx;
-        const r = active ? 6 : 4.2;
-        return `
-          <g class="curve-node" role="button" tabindex="0" data-node-fan="2" data-node-idx="${idx}" aria-label="Fan 2 node ${idx + 1}, ${pts[idx].fan2_rpm} RPM at ${pts[idx].cpu_max_c}°C" style="cursor:grab;">
-            <circle data-role="hit" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="10" fill="transparent" />
-            <circle data-role="dot" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${r}" fill="#DDE3D6" stroke="#222527" stroke-width="${active ? 2 : 1.4}" />
-          </g>
-        `;
-      })
-      .join("");
+    const fan2Nodes = fan2Coords.map((c, idx) => {
+      const active = idx === this.selectedPointIdx;
+      const r = active ? 6 : 4.2;
+      return svgEl(
+        "g",
+        {
+          class: "curve-node",
+          role: "button",
+          tabindex: 0,
+          "data-node-fan": 2,
+          "data-node-idx": idx,
+          "aria-label": `Fan 2 node ${idx + 1}, ${pts[idx].fan2_rpm} RPM at ${pts[idx].cpu_max_c}°C`,
+          style: "cursor:grab;",
+        },
+        svgEl("circle", {
+          "data-role": "hit",
+          cx: c.x.toFixed(1),
+          cy: c.y.toFixed(1),
+          r: 10,
+          fill: "transparent",
+        }),
+        svgEl("circle", {
+          "data-role": "dot",
+          cx: c.x.toFixed(1),
+          cy: c.y.toFixed(1),
+          r,
+          fill: "#DDE3D6",
+          stroke: "#222527",
+          "stroke-width": active ? 2 : 1.4,
+        })
+      );
+    });
 
-    const fan1Nodes = fan1Coords
-      .map((c, idx) => {
-        const active = idx === this.selectedPointIdx;
-        const r = active ? 6.5 : 4.8;
-        return `
-          <g class="curve-node" role="button" tabindex="0" data-node-fan="1" data-node-idx="${idx}" aria-label="Fan 1 node ${idx + 1}, ${pts[idx].fan1_rpm} RPM at ${pts[idx].cpu_max_c}°C" style="cursor:grab;">
-            <circle data-role="hit" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="11" fill="transparent" />
-            <circle data-role="ring" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="9.5" fill="none" stroke="#222527" stroke-width="1.6" visibility="${active ? "visible" : "hidden"}" />
-            <circle data-role="dot" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${r}" fill="#FFFFFF" stroke="#222527" stroke-width="1.8" />
-          </g>
-        `;
-      })
-      .join("");
+    const fan1Nodes = fan1Coords.map((c, idx) => {
+      const active = idx === this.selectedPointIdx;
+      const r = active ? 6.5 : 4.8;
+      return svgEl(
+        "g",
+        {
+          class: "curve-node",
+          role: "button",
+          tabindex: 0,
+          "data-node-fan": 1,
+          "data-node-idx": idx,
+          "aria-label": `Fan 1 node ${idx + 1}, ${pts[idx].fan1_rpm} RPM at ${pts[idx].cpu_max_c}°C`,
+          style: "cursor:grab;",
+        },
+        svgEl("circle", {
+          "data-role": "hit",
+          cx: c.x.toFixed(1),
+          cy: c.y.toFixed(1),
+          r: 11,
+          fill: "transparent",
+        }),
+        svgEl("circle", {
+          "data-role": "ring",
+          cx: c.x.toFixed(1),
+          cy: c.y.toFixed(1),
+          r: 9.5,
+          fill: "none",
+          stroke: "#222527",
+          "stroke-width": 1.6,
+          visibility: active ? "visible" : "hidden",
+        }),
+        svgEl("circle", {
+          "data-role": "dot",
+          cx: c.x.toFixed(1),
+          cy: c.y.toFixed(1),
+          r,
+          fill: "#FFFFFF",
+          stroke: "#222527",
+          "stroke-width": 1.8,
+        })
+      );
+    });
 
-    const cpuMarkerMarkup = this.buildCpuMarkerSvg(currentCpuTemp, padL, padT, plotW, plotH, w - padR);
+    const cpuMarkerNodes = this.buildCpuMarkerNodes(
+      currentCpuTemp,
+      padL,
+      padT,
+      plotW,
+      plotH,
+      w - padR
+    );
 
-    wrap.innerHTML = `
-      <svg class="curve-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="Interactive Fan Curve Chart">
-        <defs>
-          <linearGradient id="tuning-curve-fill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28" />
-            <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.02" />
-          </linearGradient>
-        </defs>
-        ${gridLines}
-        ${tempTicks}
-        <path data-el="svg-area" d="${areaPath}" fill="url(#tuning-curve-fill)" />
-        <path data-el="svg-fan2-line" d="${pts.length > 1 ? fan2Path : ""}" fill="none" stroke="#222527" stroke-width="1.8" stroke-dasharray="5,4" stroke-linecap="round" />
-        <path data-el="svg-fan1-line" d="${pts.length > 1 ? fan1Path : ""}" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" />
-        ${cpuMarkerMarkup}
-        ${fan2Nodes}
-        ${fan1Nodes}
-        <rect x="${padL}" y="5" width="96" height="18" rx="9" fill="#4D5E50" />
-        <circle cx="${padL + 12}" cy="14" r="3.5" fill="#FFFFFF" />
-        <text x="${padL + 21}" y="17.5" fill="#FFFFFF" font-size="11" font-weight="500">Fan 1 (solid)</text>
-        <rect x="${padL + 104}" y="5" width="112" height="18" rx="9" fill="#FFFFFF" />
-        <line x1="${padL + 114}" y1="14" x2="${padL + 128}" y2="14" stroke="#222527" stroke-width="1.8" stroke-dasharray="3,2" />
-        <text x="${padL + 134}" y="17.5" fill="#222527" font-size="11" font-weight="500">Fan 2 (dashed)</text>
-      </svg>
-    `;
+    const svgElNode = svgEl(
+      "svg",
+      {
+        class: "curve-svg",
+        viewBox: `0 0 ${w} ${h}`,
+        role: "img",
+        "aria-label": "Interactive Fan Curve Chart",
+      },
+      svgEl(
+        "defs",
+        undefined,
+        svgEl(
+          "linearGradient",
+          { id: "tuning-curve-fill", x1: 0, y1: 0, x2: 0, y2: 1 },
+          svgEl("stop", { offset: "0%", "stop-color": "#FFFFFF", "stop-opacity": "0.28" }),
+          svgEl("stop", { offset: "100%", "stop-color": "#FFFFFF", "stop-opacity": "0.02" })
+        )
+      ),
+      ...gridNodes,
+      ...tempTickNodes,
+      svgEl("path", { "data-el": "svg-area", d: areaPath, fill: "url(#tuning-curve-fill)" }),
+      svgEl("path", {
+        "data-el": "svg-fan2-line",
+        d: pts.length > 1 ? fan2Path : "",
+        fill: "none",
+        stroke: "#222527",
+        "stroke-width": 1.8,
+        "stroke-dasharray": "5,4",
+        "stroke-linecap": "round",
+      }),
+      svgEl("path", {
+        "data-el": "svg-fan1-line",
+        d: pts.length > 1 ? fan1Path : "",
+        fill: "none",
+        stroke: "#FFFFFF",
+        "stroke-width": 2.6,
+        "stroke-linecap": "round",
+      }),
+      ...cpuMarkerNodes,
+      ...fan2Nodes,
+      ...fan1Nodes,
+      svgEl("rect", { x: padL, y: 5, width: 96, height: 18, rx: 9, fill: "#4D5E50" }),
+      svgEl("circle", { cx: padL + 12, cy: 14, r: 3.5, fill: "#FFFFFF" }),
+      svgEl(
+        "text",
+        { x: padL + 21, y: 17.5, fill: "#FFFFFF", "font-size": 11, "font-weight": 500 },
+        "Fan 1 (solid)"
+      ),
+      svgEl("rect", { x: padL + 104, y: 5, width: 112, height: 18, rx: 9, fill: "#FFFFFF" }),
+      svgEl("line", {
+        x1: padL + 114,
+        y1: 14,
+        x2: padL + 128,
+        y2: 14,
+        stroke: "#222527",
+        "stroke-width": 1.8,
+        "stroke-dasharray": "3,2",
+      }),
+      svgEl(
+        "text",
+        { x: padL + 134, y: 17.5, fill: "#222527", "font-size": 11, "font-weight": 500 },
+        "Fan 2 (dashed)"
+      )
+    );
 
-    const svgEl = wrap.querySelector<SVGSVGElement>("svg");
-    if (!svgEl) return;
+    wrap.replaceChildren(svgElNode);
 
     const clientToValues = (clientX: number, clientY: number): { temp: number; rpm: number } => {
       let svgX = 0;
       let svgY = 0;
-      const ctm = svgEl.getScreenCTM();
+      const ctm = svgElNode.getScreenCTM();
       if (ctm) {
-        const pt = svgEl.createSVGPoint();
+        const pt = svgElNode.createSVGPoint();
         pt.x = clientX;
         pt.y = clientY;
         const mapped = pt.matrixTransform(ctm.inverse());
         svgX = mapped.x;
         svgY = mapped.y;
       } else {
-        const rect = svgEl.getBoundingClientRect();
+        const rect = svgElNode.getBoundingClientRect();
         svgX = ((clientX - rect.left) / Math.max(1, rect.width)) * w;
         svgY = ((clientY - rect.top) / Math.max(1, rect.height)) * h;
       }
@@ -1939,7 +2195,7 @@ export class TuningView {
       return { temp, rpm };
     };
 
-    svgEl.querySelectorAll<SVGGElement>("[data-node-idx]").forEach((node) => {
+    svgElNode.querySelectorAll<SVGGElement>("[data-node-idx]").forEach((node) => {
       node.addEventListener("pointerdown", (ev: PointerEvent) => {
         if (ev.pointerType === "mouse" && ev.button !== 0) return;
         const idx = Number(node.dataset.nodeIdx);
@@ -2028,30 +2284,88 @@ export class TuningView {
     });
   }
 
-  private buildCpuMarkerSvg(
+  private buildCpuMarkerNodes(
     currentCpuTemp: number | null,
     padL: number,
     padT: number,
     plotW: number,
     plotH: number,
     rightEdge: number
-  ): string {
+  ): SVGElement[] {
     if (currentCpuTemp === null) {
-      return `
-        <line data-el="svg-cpu-line" x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="#222527" stroke-width="1.5" stroke-dasharray="4,3" visibility="hidden" />
-        <rect data-el="svg-cpu-pill" x="${padL}" y="${padT + 2}" width="84" height="18" rx="9" fill="#4D5E50" visibility="hidden" />
-        <text data-el="svg-cpu-text" x="${padL + 42}" y="${padT + 14.5}" fill="#FFFFFF" font-size="10.5" font-weight="600" text-anchor="middle" visibility="hidden"></text>
-      `;
+      return [
+        svgEl("line", {
+          "data-el": "svg-cpu-line",
+          x1: padL,
+          y1: padT,
+          x2: padL,
+          y2: padT + plotH,
+          stroke: "#222527",
+          "stroke-width": 1.5,
+          "stroke-dasharray": "4,3",
+          visibility: "hidden",
+        }),
+        svgEl("rect", {
+          "data-el": "svg-cpu-pill",
+          x: padL,
+          y: padT + 2,
+          width: 84,
+          height: 18,
+          rx: 9,
+          fill: "#4D5E50",
+          visibility: "hidden",
+        }),
+        svgEl("text", {
+          "data-el": "svg-cpu-text",
+          x: padL + 42,
+          y: padT + 14.5,
+          fill: "#FFFFFF",
+          "font-size": 10.5,
+          "font-weight": 600,
+          "text-anchor": "middle",
+          visibility: "hidden",
+        }),
+      ];
     }
-    const x = padL + (Math.min(SENTINEL_TEMP_C, Math.max(0, currentCpuTemp)) / SENTINEL_TEMP_C) * plotW;
+    const x =
+      padL + (Math.min(SENTINEL_TEMP_C, Math.max(0, currentCpuTemp)) / SENTINEL_TEMP_C) * plotW;
     const pillW = 84;
     const pillX = x > rightEdge - pillW - 6 ? Math.max(padL, x - pillW - 6) : x + 6;
-    const label = `CPU ${escapeHtml(currentCpuTemp.toFixed(1))}°C`;
-    return `
-      <line data-el="svg-cpu-line" x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="#222527" stroke-width="1.5" stroke-dasharray="4,3" />
-      <rect data-el="svg-cpu-pill" x="${pillX.toFixed(1)}" y="${padT + 2}" width="${pillW}" height="18" rx="9" fill="#4D5E50" />
-      <text data-el="svg-cpu-text" x="${(pillX + pillW / 2).toFixed(1)}" y="${padT + 14.5}" fill="#FFFFFF" font-size="10.5" font-weight="600" text-anchor="middle">${label}</text>
-    `;
+    const label = `CPU ${currentCpuTemp.toFixed(1)}°C`;
+    return [
+      svgEl("line", {
+        "data-el": "svg-cpu-line",
+        x1: x.toFixed(1),
+        y1: padT,
+        x2: x.toFixed(1),
+        y2: padT + plotH,
+        stroke: "#222527",
+        "stroke-width": 1.5,
+        "stroke-dasharray": "4,3",
+      }),
+      svgEl("rect", {
+        "data-el": "svg-cpu-pill",
+        x: pillX.toFixed(1),
+        y: padT + 2,
+        width: pillW,
+        height: 18,
+        rx: 9,
+        fill: "#4D5E50",
+      }),
+      svgEl(
+        "text",
+        {
+          "data-el": "svg-cpu-text",
+          x: (pillX + pillW / 2).toFixed(1),
+          y: padT + 14.5,
+          fill: "#FFFFFF",
+          "font-size": 10.5,
+          "font-weight": 600,
+          "text-anchor": "middle",
+        },
+        label
+      ),
+    ];
   }
 
   private updateCpuMarkerOnly(currentCpuTemp: number | null, pts: FanCurvePoint[]): void {

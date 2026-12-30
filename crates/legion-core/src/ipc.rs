@@ -180,6 +180,7 @@ pub struct IpcResponse {
 }
 
 impl IpcResponse {
+    #[must_use]
     pub fn ok(id: u64, result: serde_json::Value) -> Self {
         Self {
             id,
@@ -188,6 +189,7 @@ impl IpcResponse {
         }
     }
 
+    #[must_use]
     pub fn err(id: u64, code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             id,

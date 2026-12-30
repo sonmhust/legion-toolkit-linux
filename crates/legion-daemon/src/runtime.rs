@@ -244,7 +244,7 @@ struct ActionBatchOutcome {
     warnings: Vec<String>,
 }
 
-const DEFAULT_FAN_CURVE_REAPPLY_DELAY: Duration = Duration::from_millis(800);
+const DEFAULT_FAN_CURVE_REAPPLY_DELAY: Duration = Duration::from_millis(1500);
 
 struct RuntimeInner {
     config: AppConfig,
@@ -392,7 +392,6 @@ impl RuntimeInner {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn apply_preset_locked(
         &mut self,
         backend: &Arc<dyn HardwareBackend>,
@@ -401,7 +400,6 @@ impl RuntimeInner {
         order: ApplicationOrder,
         reason: &str,
         set_manual_override: Option<bool>,
-        tolerate_unsupported_limits: bool,
     ) -> Result<CommandOutcome, RpcError> {
         let preset = find_preset(&self.config, preset_id);
         let source = self.last_telemetry.power_source;
@@ -431,9 +429,11 @@ impl RuntimeInner {
             self.config.thermal_guard.step_w,
         );
 
+        // Tolerate unsupported soft limits when applying presets so systems
+        // without RAPL/hwmon power caps can still switch power modes cleanly.
         let actual_mode = match order {
             ApplicationOrder::SoftLimitsFirst => {
-                self.apply_soft_limits_effective(backend, effective, tolerate_unsupported_limits)
+                self.apply_soft_limits_effective(backend, effective, true)
                     .await?;
                 self.set_power_mode_with_readback(backend, events_tx, preset.power_mode)
                     .await?
@@ -442,7 +442,7 @@ impl RuntimeInner {
                 let mode = self
                     .set_power_mode_with_readback(backend, events_tx, preset.power_mode)
                     .await?;
-                self.apply_soft_limits_effective(backend, effective, tolerate_unsupported_limits)
+                self.apply_soft_limits_effective(backend, effective, true)
                     .await?;
                 mode
             }
@@ -559,7 +559,6 @@ impl RuntimeInner {
                             order,
                             "automation",
                             None,
-                            true,
                         )
                         .await
                     {
@@ -887,7 +886,6 @@ impl RuntimeInner {
                     ApplicationOrder::SoftLimitsFirst,
                     "config_updated",
                     None,
-                    true,
                 )
                 .await
                 .map(|_| ())
@@ -1228,7 +1226,6 @@ impl DaemonRuntime {
                     order,
                     "startup",
                     None,
-                    true,
                 )
                 .await
             {
@@ -1681,7 +1678,6 @@ impl DaemonRuntime {
                         order,
                         &reason,
                         None,
-                        true,
                     )
                     .await
                 {
@@ -1887,8 +1883,8 @@ impl DaemonRuntime {
                 Ok((to_json(info)?, None))
             }
             "get_state" => {
-                let inner = self.inner.lock().await;
-                Ok((to_json(inner.device_state())?, None))
+                let state = self.inner.lock().await.device_state();
+                Ok((to_json(state)?, None))
             }
             "subscribe" => {
                 let parsed: SubscribeParams = parse_params(params)?;
@@ -1945,7 +1941,6 @@ impl DaemonRuntime {
                         order,
                         "manual",
                         Some(true),
-                        true,
                     )
                     .await?;
                 Ok((to_json(outcome)?, None))
@@ -2158,22 +2153,28 @@ impl DaemonRuntime {
                 ))
             }
             IPC_METHOD_GET_DIAGNOSTICS => {
-                let inner = self.inner.lock().await;
+                let (device_info, state, config) = {
+                    let inner = self.inner.lock().await;
+                    (
+                        inner.device_info.clone(),
+                        inner.device_state(),
+                        inner.config.clone(),
+                    )
+                };
                 let bundle = DiagnosticsBundle {
                     protocol_version: PROTOCOL_VERSION,
                     backend: self.backend_name.to_string(),
-                    device_info: inner.device_info.clone(),
+                    device_info,
                     capabilities: self.backend.capabilities(),
-                    state: inner.device_state(),
-                    config: inner.config.clone(),
+                    state,
+                    config,
                     collected_at_ms: current_timestamp_ms(),
                 };
                 Ok((to_json(bundle)?, None))
             }
             IPC_METHOD_EXPORT_CONFIG => {
-                let inner = self.inner.lock().await;
-                let content = toml::to_string_pretty(&inner.config)
-                    .map_err(ConfigError::from)?;
+                let config = self.inner.lock().await.config.clone();
+                let content = toml::to_string_pretty(&config).map_err(ConfigError::from)?;
                 Ok((
                     to_json(ExportConfigResult {
                         format: "toml".to_string(),
@@ -2208,8 +2209,8 @@ impl DaemonRuntime {
                 ))
             }
             "get_config" => {
-                let inner = self.inner.lock().await;
-                Ok((to_json(inner.config.clone())?, None))
+                let config = self.inner.lock().await.config.clone();
+                Ok((to_json(config)?, None))
             }
             "update_config" => {
                 let parsed: UpdateConfigParams = parse_params(params)?;

@@ -251,7 +251,6 @@ impl MockBackend {
         Ok(())
     }
 
-    #[allow(dead_code)]
     pub fn soft_limits(&self) -> Result<Option<SoftLimits>, BackendError> {
         let state = self.state.lock().map_err(|_| BackendError::Busy)?;
         Ok(state.soft_limits)

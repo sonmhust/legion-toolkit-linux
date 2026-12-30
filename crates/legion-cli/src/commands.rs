@@ -62,7 +62,7 @@ fn format_deactivate_dgpu_result(result: &DeactivateDgpuResult) -> String {
         let pids: Vec<String> = result
             .terminated_pids
             .iter()
-            .map(|pid| pid.to_string())
+            .map(ToString::to_string)
             .collect();
         match result.dgpu_status.state {
             DgpuPowerState::Suspended
@@ -79,321 +79,351 @@ fn format_deactivate_dgpu_result(result: &DeactivateDgpuResult) -> String {
     }
 }
 
+fn execute_status<C: RpcCaller>(json: bool, client: &mut C) -> Result<(), CliError> {
+    let state = fetch_state(client)?;
+    if json {
+        let pretty = serde_json::to_string_pretty(&state)
+            .map_err(|err| CliError::Protocol(format!("JSON format error: {err}")))?;
+        println!("{pretty}");
+    } else {
+        print!("{}", format_status(&state));
+    }
+    Ok(())
+}
+
+fn execute_power_mode<C: RpcCaller>(
+    action: &PowerModeAction,
+    client: &mut C,
+) -> Result<(), CliError> {
+    match action {
+        PowerModeAction::Get => {
+            let state = fetch_state(client)?;
+            println!("{}", power_mode_slug(state.telemetry.power_mode));
+            Ok(())
+        }
+        PowerModeAction::Set { mode } => {
+            let target: legion_core::PowerMode = (*mode).into();
+            let outcome = set_power_mode(client, target)?;
+            print_warnings(&outcome.warnings);
+            println!("{}", power_mode_slug(outcome.state.telemetry.power_mode));
+            Ok(())
+        }
+        PowerModeAction::Cycle => {
+            let state = fetch_state(client)?;
+            let current = state.telemetry.power_mode;
+            let next = next_cycle_power_mode(current);
+            match set_power_mode(client, next) {
+                Ok(outcome) => {
+                    print_warnings(&outcome.warnings);
+                    println!("{}", power_mode_slug(outcome.state.telemetry.power_mode));
+                    Ok(())
+                }
+                Err(CliError::Daemon { ref code, .. })
+                    if matches!(
+                        code.as_str(),
+                        "BlockedOnBattery"
+                            | "BlockedPerformanceOnBattery"
+                            | "BlockedOnLowWattage"
+                    ) =>
+                {
+                    let fallback = next_cycle_power_mode(next);
+                    if fallback == current {
+                        eprintln!(
+                            "note: {} mode blocked ({code}); staying on {}",
+                            power_mode_slug(next),
+                            power_mode_slug(current)
+                        );
+                        println!("{}", power_mode_slug(current));
+                        return Ok(());
+                    }
+                    eprintln!(
+                        "note: {} mode blocked ({code}); cycling to {}",
+                        power_mode_slug(next),
+                        power_mode_slug(fallback)
+                    );
+                    let outcome = set_power_mode(client, fallback)?;
+                    print_warnings(&outcome.warnings);
+                    println!("{}", power_mode_slug(outcome.state.telemetry.power_mode));
+                    Ok(())
+                }
+                Err(err) => Err(err),
+            }
+        }
+    }
+}
+
+fn execute_preset<C: RpcCaller>(action: &PresetAction, client: &mut C) -> Result<(), CliError> {
+    match action {
+        PresetAction::List => {
+            let config = fetch_config(client)?;
+            let state = fetch_state(client)?;
+            print!("{}", format_presets(&config.presets, state.active_preset));
+            Ok(())
+        }
+        PresetAction::Apply { preset } => {
+            let outcome: CommandOutcome = client.call_typed(
+                "apply_preset",
+                serde_json::json!({ "preset_id": preset }),
+            )?;
+            print_warnings(&outcome.warnings);
+            let active = preset_slug(outcome.state.active_preset.unwrap_or(*preset));
+            println!(
+                "Applied preset '{active}' (mode: {})",
+                power_mode_slug(outcome.state.telemetry.power_mode)
+            );
+            Ok(())
+        }
+    }
+}
+
+fn execute_toggle<C: RpcCaller>(action: &ToggleAction, client: &mut C) -> Result<(), CliError> {
+    match action {
+        ToggleAction::List => {
+            let hello = fetch_hello(client)?;
+            let state = fetch_state(client)?;
+            print!("{}", format_toggles(&state.toggles, &hello.capabilities));
+            Ok(())
+        }
+        ToggleAction::Get { name } => {
+            let hello = fetch_hello(client)?;
+            if !hello.capabilities.supports_toggle(*name) {
+                return Err(CliError::Unsupported(format!(
+                    "toggle '{}' is not supported by this hardware",
+                    toggle_slug(*name)
+                )));
+            }
+            let state = fetch_state(client)?;
+            println!("{}", if state.toggles.get(*name) { "on" } else { "off" });
+            Ok(())
+        }
+        ToggleAction::Set { name, value } => {
+            let hello = fetch_hello(client)?;
+            if !hello.capabilities.supports_toggle(*name) {
+                return Err(CliError::Unsupported(format!(
+                    "toggle '{}' is not supported by this hardware",
+                    toggle_slug(*name)
+                )));
+            }
+            let target_on = match value {
+                ToggleValue::On => true,
+                ToggleValue::Off => false,
+                ToggleValue::Toggle => {
+                    let state = fetch_state(client)?;
+                    !state.toggles.get(*name)
+                }
+            };
+            let outcome: CommandOutcome = client.call_typed(
+                "set_toggle",
+                serde_json::json!({ "toggle": name, "on": target_on }),
+            )?;
+            print_warnings(&outcome.warnings);
+            println!(
+                "{}: {}",
+                toggle_slug(*name),
+                if outcome.state.toggles.get(*name) {
+                    "on"
+                } else {
+                    "off"
+                }
+            );
+            Ok(())
+        }
+    }
+}
+
+fn execute_kbd_light<C: RpcCaller>(
+    action: &KbdLightAction,
+    client: &mut C,
+) -> Result<(), CliError> {
+    let hello = fetch_hello(client)?;
+    if !hello.capabilities.keyboard_backlight {
+        return Err(CliError::Unsupported(
+            "keyboard backlight is not supported by this hardware".to_string(),
+        ));
+    }
+
+    match action {
+        KbdLightAction::Get => {
+            let state = fetch_state(client)?;
+            println!("{}", kbd_light_slug(state.keyboard_backlight));
+            Ok(())
+        }
+        KbdLightAction::Set { level } => {
+            let target: legion_core::KeyboardBacklight = (*level).into();
+            let outcome: CommandOutcome = client.call_typed(
+                "set_keyboard_backlight",
+                serde_json::json!({ "level": target }),
+            )?;
+            print_warnings(&outcome.warnings);
+            println!("{}", kbd_light_slug(outcome.state.keyboard_backlight));
+            Ok(())
+        }
+        KbdLightAction::Cycle => {
+            let state = fetch_state(client)?;
+            let next = next_cycle_kbd_light(state.keyboard_backlight);
+            let outcome: CommandOutcome = client.call_typed(
+                "set_keyboard_backlight",
+                serde_json::json!({ "level": next }),
+            )?;
+            print_warnings(&outcome.warnings);
+            println!("{}", kbd_light_slug(outcome.state.keyboard_backlight));
+            Ok(())
+        }
+    }
+}
+
+fn execute_gpu<C: RpcCaller>(action: &GpuAction, client: &mut C) -> Result<(), CliError> {
+    match action {
+        GpuAction::Status => {
+            let hello = fetch_hello(client)?;
+            let state = fetch_state(client)?;
+            print!("{}", format_gpu_status(&state, &hello.capabilities));
+            Ok(())
+        }
+        GpuAction::Mode { mode } => {
+            let hello = fetch_hello(client)?;
+            if !hello.capabilities.gpu_mode {
+                return Err(CliError::Unsupported(
+                    "GPU working mode switching is not supported by this hardware".to_string(),
+                ));
+            }
+            let outcome: CommandOutcome =
+                client.call_typed("set_gpu_mode", serde_json::json!({ "mode": mode }))?;
+            print_warnings(&outcome.warnings);
+            println!(
+                "GPU mode set to '{}' (reboot required to take effect)",
+                gpu_mode_slug(outcome.state.gpu_mode)
+            );
+            Ok(())
+        }
+        GpuAction::Deactivate => {
+            let result: DeactivateDgpuResult =
+                client.call_typed(IPC_METHOD_DEACTIVATE_DGPU, serde_json::json!({}))?;
+            println!("{}", format_deactivate_dgpu_result(&result));
+            Ok(())
+        }
+    }
+}
+
+fn execute_quick_action<C: RpcCaller>(
+    action: QuickActionCommand,
+    client: &mut C,
+) -> Result<(), CliError> {
+    match action {
+        QuickActionCommand::List => {
+            let config = fetch_config(client)?;
+            print!("{}", format_quick_actions(&config.quick_actions));
+            Ok(())
+        }
+        QuickActionCommand::Run { id } => {
+            let params = RunQuickActionParams { id };
+            let params_val = serde_json::to_value(&params)
+                .map_err(|err| CliError::Protocol(format!("serialize error: {err}")))?;
+            let outcome: QuickActionRunOutcome =
+                client.call_typed(IPC_METHOD_RUN_QUICK_ACTION, params_val)?;
+            for w in &outcome.warnings {
+                eprintln!("warning: {w}");
+            }
+            println!(
+                "Quick action '{}': applied {} step(s), skipped {} step(s)",
+                outcome.quick_action_id, outcome.applied_steps, outcome.skipped_steps
+            );
+            Ok(())
+        }
+    }
+}
+
+fn execute_rule<C: RpcCaller>(action: RuleCommand, client: &mut C) -> Result<(), CliError> {
+    match action {
+        RuleCommand::List => {
+            let config = fetch_config(client)?;
+            print!("{}", format_rules(&config));
+            Ok(())
+        }
+        RuleCommand::Run { id } => {
+            let outcome: AutomationRunOutcome = client.call_typed(
+                "run_automation_rule",
+                serde_json::json!({ "rule_id": id }),
+            )?;
+            for w in &outcome.warnings {
+                eprintln!("warning: {w}");
+            }
+            println!(
+                "Rule '{}': applied {} step(s), skipped {} step(s)",
+                outcome.rule_id, outcome.applied_steps, outcome.skipped_steps
+            );
+            Ok(())
+        }
+    }
+}
+
+fn execute_diagnostics<C: RpcCaller>(json: bool, client: &mut C) -> Result<(), CliError> {
+    let bundle: DiagnosticsBundle =
+        client.call_typed(IPC_METHOD_GET_DIAGNOSTICS, serde_json::json!({}))?;
+    if json {
+        let pretty = serde_json::to_string_pretty(&bundle)
+            .map_err(|err| CliError::Protocol(format!("JSON format error: {err}")))?;
+        println!("{pretty}");
+    } else {
+        print!("{}", format_diagnostics(&bundle));
+    }
+    Ok(())
+}
+
+fn execute_config<C: RpcCaller>(action: ConfigCommand, client: &mut C) -> Result<(), CliError> {
+    match action {
+        ConfigCommand::Export => {
+            let result: ExportConfigResult =
+                client.call_typed(IPC_METHOD_EXPORT_CONFIG, serde_json::json!({}))?;
+            print!("{}", result.content);
+            if !result.content.ends_with('\n') {
+                println!();
+            }
+            Ok(())
+        }
+        ConfigCommand::Import { file } => {
+            let content = if file == Path::new("-") {
+                let mut buf = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut buf)
+                    .map_err(|err| CliError::ConfigFile(format!("failed to read stdin: {err}")))?;
+                buf
+            } else {
+                std::fs::read_to_string(&file).map_err(|err| {
+                    CliError::ConfigFile(format!(
+                        "failed to read config file '{}': {err}",
+                        file.display()
+                    ))
+                })?
+            };
+
+            let params = ImportConfigParams { content };
+            let params_val = serde_json::to_value(&params)
+                .map_err(|err| CliError::Protocol(format!("serialize error: {err}")))?;
+            let _result: ImportConfigResult =
+                client.call_typed(IPC_METHOD_IMPORT_CONFIG, params_val)?;
+            if file == Path::new("-") {
+                println!("Imported configuration from stdin.");
+            } else {
+                println!("Imported configuration from '{}'.", file.display());
+            }
+            Ok(())
+        }
+    }
+}
+
 pub fn execute<C: RpcCaller>(command: Command, client: &mut C) -> Result<(), CliError> {
     match command {
-        Command::Status { json } => {
-            let state = fetch_state(client)?;
-            if json {
-                let pretty = serde_json::to_string_pretty(&state)
-                    .map_err(|err| CliError::Protocol(format!("JSON format error: {err}")))?;
-                println!("{pretty}");
-            } else {
-                print!("{}", format_status(&state));
-            }
-            Ok(())
-        }
-        Command::PowerMode { action } => match action {
-            PowerModeAction::Get => {
-                let state = fetch_state(client)?;
-                println!("{}", power_mode_slug(state.telemetry.power_mode));
-                Ok(())
-            }
-            PowerModeAction::Set { mode } => {
-                let target: legion_core::PowerMode = mode.into();
-                let outcome = set_power_mode(client, target)?;
-                print_warnings(&outcome.warnings);
-                println!("{}", power_mode_slug(outcome.state.telemetry.power_mode));
-                Ok(())
-            }
-            PowerModeAction::Cycle => {
-                let state = fetch_state(client)?;
-                let current = state.telemetry.power_mode;
-                let next = next_cycle_power_mode(current);
-                match set_power_mode(client, next) {
-                    Ok(outcome) => {
-                        print_warnings(&outcome.warnings);
-                        println!("{}", power_mode_slug(outcome.state.telemetry.power_mode));
-                        Ok(())
-                    }
-                    Err(CliError::Daemon { ref code, .. })
-                        if matches!(
-                            code.as_str(),
-                            "BlockedOnBattery"
-                                | "BlockedPerformanceOnBattery"
-                                | "BlockedOnLowWattage"
-                        ) =>
-                    {
-                        let fallback = next_cycle_power_mode(next);
-                        if fallback == current {
-                            eprintln!(
-                                "note: {} mode blocked ({code}); staying on {}",
-                                power_mode_slug(next),
-                                power_mode_slug(current)
-                            );
-                            println!("{}", power_mode_slug(current));
-                            return Ok(());
-                        }
-                        eprintln!(
-                            "note: {} mode blocked ({code}); cycling to {}",
-                            power_mode_slug(next),
-                            power_mode_slug(fallback)
-                        );
-                        let outcome = set_power_mode(client, fallback)?;
-                        print_warnings(&outcome.warnings);
-                        println!("{}", power_mode_slug(outcome.state.telemetry.power_mode));
-                        Ok(())
-                    }
-                    Err(err) => Err(err),
-                }
-            }
-        },
-        Command::Preset { action } => match action {
-            PresetAction::List => {
-                let config = fetch_config(client)?;
-                let state = fetch_state(client)?;
-                print!("{}", format_presets(&config.presets, state.active_preset));
-                Ok(())
-            }
-            PresetAction::Apply { preset } => {
-                let outcome: CommandOutcome = client.call_typed(
-                    "apply_preset",
-                    serde_json::json!({ "preset_id": preset }),
-                )?;
-                print_warnings(&outcome.warnings);
-                let active = outcome
-                    .state
-                    .active_preset
-                    .map(preset_slug)
-                    .unwrap_or_else(|| preset_slug(preset));
-                println!(
-                    "Applied preset '{active}' (mode: {})",
-                    power_mode_slug(outcome.state.telemetry.power_mode)
-                );
-                Ok(())
-            }
-        },
-        Command::Toggle { action } => match action {
-            ToggleAction::List => {
-                let hello = fetch_hello(client)?;
-                let state = fetch_state(client)?;
-                print!("{}", format_toggles(&state.toggles, &hello.capabilities));
-                Ok(())
-            }
-            ToggleAction::Get { name } => {
-                let hello = fetch_hello(client)?;
-                if !hello.capabilities.supports_toggle(name) {
-                    return Err(CliError::Unsupported(format!(
-                        "toggle '{}' is not supported by this hardware",
-                        toggle_slug(name)
-                    )));
-                }
-                let state = fetch_state(client)?;
-                println!("{}", if state.toggles.get(name) { "on" } else { "off" });
-                Ok(())
-            }
-            ToggleAction::Set { name, value } => {
-                let hello = fetch_hello(client)?;
-                if !hello.capabilities.supports_toggle(name) {
-                    return Err(CliError::Unsupported(format!(
-                        "toggle '{}' is not supported by this hardware",
-                        toggle_slug(name)
-                    )));
-                }
-                let target_on = match value {
-                    ToggleValue::On => true,
-                    ToggleValue::Off => false,
-                    ToggleValue::Toggle => {
-                        let state = fetch_state(client)?;
-                        !state.toggles.get(name)
-                    }
-                };
-                let outcome: CommandOutcome = client.call_typed(
-                    "set_toggle",
-                    serde_json::json!({ "toggle": name, "on": target_on }),
-                )?;
-                print_warnings(&outcome.warnings);
-                println!(
-                    "{}: {}",
-                    toggle_slug(name),
-                    if outcome.state.toggles.get(name) {
-                        "on"
-                    } else {
-                        "off"
-                    }
-                );
-                Ok(())
-            }
-        },
-        Command::KbdLight { action } => match action {
-            KbdLightAction::Get => {
-                let hello = fetch_hello(client)?;
-                if !hello.capabilities.keyboard_backlight {
-                    return Err(CliError::Unsupported(
-                        "keyboard backlight is not supported by this hardware".to_string(),
-                    ));
-                }
-                let state = fetch_state(client)?;
-                println!("{}", kbd_light_slug(state.keyboard_backlight));
-                Ok(())
-            }
-            KbdLightAction::Set { level } => {
-                let hello = fetch_hello(client)?;
-                if !hello.capabilities.keyboard_backlight {
-                    return Err(CliError::Unsupported(
-                        "keyboard backlight is not supported by this hardware".to_string(),
-                    ));
-                }
-                let target: legion_core::KeyboardBacklight = level.into();
-                let outcome: CommandOutcome = client.call_typed(
-                    "set_keyboard_backlight",
-                    serde_json::json!({ "level": target }),
-                )?;
-                print_warnings(&outcome.warnings);
-                println!("{}", kbd_light_slug(outcome.state.keyboard_backlight));
-                Ok(())
-            }
-            KbdLightAction::Cycle => {
-                let hello = fetch_hello(client)?;
-                if !hello.capabilities.keyboard_backlight {
-                    return Err(CliError::Unsupported(
-                        "keyboard backlight is not supported by this hardware".to_string(),
-                    ));
-                }
-                let state = fetch_state(client)?;
-                let next = next_cycle_kbd_light(state.keyboard_backlight);
-                let outcome: CommandOutcome = client.call_typed(
-                    "set_keyboard_backlight",
-                    serde_json::json!({ "level": next }),
-                )?;
-                print_warnings(&outcome.warnings);
-                println!("{}", kbd_light_slug(outcome.state.keyboard_backlight));
-                Ok(())
-            }
-        },
-        Command::Gpu { action } => match action {
-            GpuAction::Status => {
-                let hello = fetch_hello(client)?;
-                let state = fetch_state(client)?;
-                print!("{}", format_gpu_status(&state, &hello.capabilities));
-                Ok(())
-            }
-            GpuAction::Mode { mode } => {
-                let hello = fetch_hello(client)?;
-                if !hello.capabilities.gpu_mode {
-                    return Err(CliError::Unsupported(
-                        "GPU working mode switching is not supported by this hardware".to_string(),
-                    ));
-                }
-                let outcome: CommandOutcome =
-                    client.call_typed("set_gpu_mode", serde_json::json!({ "mode": mode }))?;
-                print_warnings(&outcome.warnings);
-                println!(
-                    "GPU mode set to '{}' (reboot required to take effect)",
-                    gpu_mode_slug(outcome.state.gpu_mode)
-                );
-                Ok(())
-            }
-            GpuAction::Deactivate => {
-                let result: DeactivateDgpuResult =
-                    client.call_typed(IPC_METHOD_DEACTIVATE_DGPU, serde_json::json!({}))?;
-                println!("{}", format_deactivate_dgpu_result(&result));
-                Ok(())
-            }
-        },
-        Command::QuickAction { action } => match action {
-            QuickActionCommand::List => {
-                let config = fetch_config(client)?;
-                print!("{}", format_quick_actions(&config.quick_actions));
-                Ok(())
-            }
-            QuickActionCommand::Run { id } => {
-                let params = RunQuickActionParams { id };
-                let params_val = serde_json::to_value(&params)
-                    .map_err(|err| CliError::Protocol(format!("serialize error: {err}")))?;
-                let outcome: QuickActionRunOutcome =
-                    client.call_typed(IPC_METHOD_RUN_QUICK_ACTION, params_val)?;
-                for w in &outcome.warnings {
-                    eprintln!("warning: {w}");
-                }
-                println!(
-                    "Quick action '{}': applied {} step(s), skipped {} step(s)",
-                    outcome.quick_action_id, outcome.applied_steps, outcome.skipped_steps
-                );
-                Ok(())
-            }
-        },
-        Command::Rule { action } => match action {
-            RuleCommand::List => {
-                let config = fetch_config(client)?;
-                print!("{}", format_rules(&config));
-                Ok(())
-            }
-            RuleCommand::Run { id } => {
-                let outcome: AutomationRunOutcome = client.call_typed(
-                    "run_automation_rule",
-                    serde_json::json!({ "rule_id": id }),
-                )?;
-                for w in &outcome.warnings {
-                    eprintln!("warning: {w}");
-                }
-                println!(
-                    "Rule '{}': applied {} step(s), skipped {} step(s)",
-                    outcome.rule_id, outcome.applied_steps, outcome.skipped_steps
-                );
-                Ok(())
-            }
-        },
-        Command::Diagnostics { json } => {
-            let bundle: DiagnosticsBundle =
-                client.call_typed(IPC_METHOD_GET_DIAGNOSTICS, serde_json::json!({}))?;
-            if json {
-                let pretty = serde_json::to_string_pretty(&bundle)
-                    .map_err(|err| CliError::Protocol(format!("JSON format error: {err}")))?;
-                println!("{pretty}");
-            } else {
-                print!("{}", format_diagnostics(&bundle));
-            }
-            Ok(())
-        }
-        Command::Config { action } => match action {
-            ConfigCommand::Export => {
-                let result: ExportConfigResult =
-                    client.call_typed(IPC_METHOD_EXPORT_CONFIG, serde_json::json!({}))?;
-                print!("{}", result.content);
-                if !result.content.ends_with('\n') {
-                    println!();
-                }
-                Ok(())
-            }
-            ConfigCommand::Import { file } => {
-                let content = if file == Path::new("-") {
-                    let mut buf = String::new();
-                    std::io::stdin()
-                        .read_to_string(&mut buf)
-                        .map_err(|err| CliError::ConfigFile(format!("failed to read stdin: {err}")))?;
-                    buf
-                } else {
-                    std::fs::read_to_string(&file).map_err(|err| {
-                        CliError::ConfigFile(format!(
-                            "failed to read config file '{}': {err}",
-                            file.display()
-                        ))
-                    })?
-                };
-
-                let params = ImportConfigParams { content };
-                let params_val = serde_json::to_value(&params)
-                    .map_err(|err| CliError::Protocol(format!("serialize error: {err}")))?;
-                let _result: ImportConfigResult =
-                    client.call_typed(IPC_METHOD_IMPORT_CONFIG, params_val)?;
-                if file == Path::new("-") {
-                    println!("Imported configuration from stdin.");
-                } else {
-                    println!("Imported configuration from '{}'.", file.display());
-                }
-                Ok(())
-            }
-        },
+        Command::Status { json } => execute_status(json, client),
+        Command::PowerMode { action } => execute_power_mode(&action, client),
+        Command::Preset { action } => execute_preset(&action, client),
+        Command::Toggle { action } => execute_toggle(&action, client),
+        Command::KbdLight { action } => execute_kbd_light(&action, client),
+        Command::Gpu { action } => execute_gpu(&action, client),
+        Command::QuickAction { action } => execute_quick_action(action, client),
+        Command::Rule { action } => execute_rule(action, client),
+        Command::Diagnostics { json } => execute_diagnostics(json, client),
+        Command::Config { action } => execute_config(action, client),
     }
 }
 

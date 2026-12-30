@@ -34,10 +34,12 @@ pub enum PowerSource {
 }
 
 impl PowerSource {
+    #[must_use]
     pub fn is_ac(self) -> bool {
         matches!(self, Self::AcFull | Self::AcLowWattage | Self::AcUnknown)
     }
 
+    #[must_use]
     pub fn automation_trigger(self) -> AutomationTrigger {
         if self.is_ac() {
             AutomationTrigger::AcConnected
@@ -47,6 +49,7 @@ impl PowerSource {
     }
 
     /// Returns the charger-wattage-specific automation trigger when applicable.
+    #[must_use]
     pub fn specific_automation_trigger(self) -> Option<AutomationTrigger> {
         match self {
             Self::AcFull => Some(AutomationTrigger::AcFullConnected),
@@ -107,6 +110,7 @@ pub struct ToggleStates {
 }
 
 impl ToggleStates {
+    #[must_use]
     pub fn get(&self, toggle: Toggle) -> bool {
         match toggle {
             Toggle::Conservation => self.conservation,
@@ -315,16 +319,17 @@ pub struct Preset {
 }
 
 impl Preset {
-    pub fn defaults() -> Vec<Self> {
-        vec![
-            Self {
+    #[must_use]
+    pub fn default_for(id: PresetId) -> Self {
+        match id {
+            PresetId::Full300W => Self {
                 id: PresetId::Full300W,
                 name: "C300 / 300W Full".to_string(),
                 power_mode: PowerMode::Balanced,
                 soft_limits: None,
                 refresh_hz: 165,
             },
-            Self {
+            PresetId::C245W => Self {
                 id: PresetId::C245W,
                 name: "C245 / 245W".to_string(),
                 power_mode: PowerMode::Balanced,
@@ -335,7 +340,7 @@ impl Preset {
                 }),
                 refresh_hz: 165,
             },
-            Self {
+            PresetId::Soft170W => Self {
                 id: PresetId::Soft170W,
                 name: "C170 / 170W Soft".to_string(),
                 power_mode: PowerMode::Balanced,
@@ -346,7 +351,7 @@ impl Preset {
                 }),
                 refresh_hz: 165,
             },
-            Self {
+            PresetId::C140W => Self {
                 id: PresetId::C140W,
                 name: "C140 / 140W USB-C".to_string(),
                 power_mode: PowerMode::Balanced,
@@ -357,7 +362,7 @@ impl Preset {
                 }),
                 refresh_hz: 165,
             },
-            Self {
+            PresetId::BatterySaver => Self {
                 id: PresetId::BatterySaver,
                 name: "Battery Saver".to_string(),
                 power_mode: PowerMode::Quiet,
@@ -368,7 +373,21 @@ impl Preset {
                 }),
                 refresh_hz: 60,
             },
+        }
+    }
+
+    #[must_use]
+    pub fn defaults() -> Vec<Self> {
+        [
+            PresetId::Full300W,
+            PresetId::C245W,
+            PresetId::Soft170W,
+            PresetId::C140W,
+            PresetId::BatterySaver,
         ]
+        .into_iter()
+        .map(Self::default_for)
+        .collect()
     }
 }
 

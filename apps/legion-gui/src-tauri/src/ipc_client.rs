@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 #[cfg(not(unix))]
@@ -164,11 +164,6 @@ pub struct IpcClient {
 }
 
 impl IpcClient {
-    #[allow(dead_code)]
-    pub fn new(display: Arc<dyn DisplayBackend>) -> Arc<Self> {
-        Self::new_with_socket(display, resolve_socket_endpoint(None))
-    }
-
     pub fn new_with_socket(
         display: Arc<dyn DisplayBackend>,
         socket_endpoint: String,
@@ -190,12 +185,15 @@ impl IpcClient {
 
     pub fn start(self: &Arc<Self>, app: AppHandle, tray: Arc<TrayController>) {
         {
-            let mut guard = self.tray.lock().expect("tray lock poisoned");
+            let mut guard = self.tray.lock().unwrap_or_else(PoisonError::into_inner);
             *guard = Some(Arc::clone(&tray));
         }
         let (disp_tx, disp_rx) = mpsc::unbounded_channel::<DisplayJob>();
         {
-            let mut guard = self.display_tx.lock().expect("display_tx lock poisoned");
+            let mut guard = self
+                .display_tx
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             *guard = Some(disp_tx);
         }
         let disp_app = app.clone();
@@ -212,7 +210,7 @@ impl IpcClient {
         if let Some(tx) = self
             .display_tx
             .lock()
-            .expect("display_tx lock poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
         {
             let _ = tx.send(DisplayJob { op, reply: None });
@@ -227,7 +225,7 @@ impl IpcClient {
         let maybe_tx = self
             .display_tx
             .lock()
-            .expect("display_tx lock poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .clone();
         if let Some(tx) = maybe_tx {
             let (reply_tx, reply_rx) = oneshot::channel();
@@ -262,7 +260,7 @@ impl IpcClient {
 
     pub fn sync_tray_quick_actions(&self, app: &AppHandle, actions: &[QuickAction]) {
         let tray = {
-            let guard = self.tray.lock().expect("tray lock poisoned");
+            let guard = self.tray.lock().unwrap_or_else(PoisonError::into_inner);
             guard.clone()
         };
         if let Some(tray) = tray {
@@ -287,7 +285,7 @@ impl IpcClient {
         let status = self
             .status
             .read()
-            .expect("connection status lock poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let display = self.display.current_display_settings().ok();
         let refresh_hz = display
@@ -358,7 +356,10 @@ impl IpcClient {
         params: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
         let tx = {
-            let guard = self.outgoing_tx.lock().expect("outgoing_tx lock poisoned");
+            let guard = self
+                .outgoing_tx
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             guard.clone()
         }
         .ok_or_else(|| "Daemon is not connected".to_string())?;
@@ -374,12 +375,12 @@ impl IpcClient {
 
         let (resp_tx, resp_rx) = oneshot::channel();
         {
-            let mut pending = self.pending.lock().expect("pending lock poisoned");
+            let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
             pending.insert(id, resp_tx);
         }
 
         if tx.send(line).await.is_err() {
-            let mut pending = self.pending.lock().expect("pending lock poisoned");
+            let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
             pending.remove(&id);
             return Err("Daemon connection closed before sending request".to_string());
         }
@@ -388,7 +389,7 @@ impl IpcClient {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err("Daemon disconnected while waiting for response".to_string()),
             Err(_) => {
-                let mut pending = self.pending.lock().expect("pending lock poisoned");
+                let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
                 pending.remove(&id);
                 Err(format!("Daemon request '{method}' timed out"))
             }
@@ -421,7 +422,10 @@ impl IpcClient {
     {
         let (tx, mut rx) = mpsc::channel::<String>(64);
         {
-            let mut guard = self.outgoing_tx.lock().expect("outgoing_tx lock poisoned");
+            let mut guard = self
+                .outgoing_tx
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             *guard = Some(tx.clone());
         }
 
@@ -483,7 +487,7 @@ impl IpcClient {
         if let Ok(hello_val) = self.call("hello", serde_json::json!({})).await {
             if let Ok(info) = serde_json::from_value::<HelloInfo>(hello_val) {
                 {
-                    let mut status = self.status.write().expect("status lock poisoned");
+                    let mut status = self.status.write().unwrap_or_else(PoisonError::into_inner);
                     status.connected = true;
                     status.backend = Some(info.backend);
                     status.capabilities = Some(info.capabilities);
@@ -508,7 +512,7 @@ impl IpcClient {
         if let Ok(state_val) = self.call("get_state", serde_json::json!({})).await {
             if let Ok(state) = serde_json::from_value::<DeviceState>(state_val) {
                 {
-                    let mut status = self.status.write().expect("status lock poisoned");
+                    let mut status = self.status.write().unwrap_or_else(PoisonError::into_inner);
                     status.dgpu_status = Some(state.dgpu_status.clone());
                 }
                 tray.update_from_state(&state);
@@ -562,7 +566,7 @@ impl IpcClient {
 
     fn resolve_response(&self, resp: IpcResponse) {
         let waiter = {
-            let mut pending = self.pending.lock().expect("pending lock poisoned");
+            let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
             pending.remove(&resp.id)
         };
         if let Some(tx) = waiter {
@@ -586,7 +590,7 @@ impl IpcClient {
             }
             IpcEvent::StateChanged(state) => {
                 {
-                    let mut status = self.status.write().expect("status lock poisoned");
+                    let mut status = self.status.write().unwrap_or_else(PoisonError::into_inner);
                     status.dgpu_status = Some(state.dgpu_status.clone());
                 }
                 tray.update_from_state(&state);
@@ -606,7 +610,7 @@ impl IpcClient {
             }
             IpcEvent::DgpuStatusChanged { status } => {
                 {
-                    let mut guard = self.status.write().expect("status lock poisoned");
+                    let mut guard = self.status.write().unwrap_or_else(PoisonError::into_inner);
                     guard.dgpu_status = Some(status.clone());
                 }
                 emit_if_main_open(app, "dgpu_status", status);
@@ -698,17 +702,20 @@ impl IpcClient {
 
     fn mark_disconnected(&self, app: &AppHandle, tray: &Arc<TrayController>) {
         {
-            let mut guard = self.outgoing_tx.lock().expect("outgoing_tx lock poisoned");
+            let mut guard = self
+                .outgoing_tx
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             *guard = None;
         }
         {
-            let mut pending = self.pending.lock().expect("pending lock poisoned");
+            let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
             for (_, tx) in pending.drain() {
                 let _ = tx.send(Err("Disconnected from daemon".to_string()));
             }
         }
         let was_connected = {
-            let mut status = self.status.write().expect("status lock poisoned");
+            let mut status = self.status.write().unwrap_or_else(PoisonError::into_inner);
             let prev = status.connected;
             status.connected = false;
             status.backend = None;
@@ -858,14 +865,18 @@ async fn connect_stream(
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_proc_status_is_root, resolve_socket_endpoint_with_env, IpcClient,
+        parse_proc_status_is_root, resolve_socket_endpoint, resolve_socket_endpoint_with_env,
+        IpcClient,
     };
     use crate::display::MockDisplay;
     use std::sync::Arc;
 
     #[test]
     fn subscription_interval_tracks_window_state() {
-        let client = IpcClient::new(Arc::new(MockDisplay::new()));
+        let client = IpcClient::new_with_socket(
+            Arc::new(MockDisplay::new()),
+            resolve_socket_endpoint(None),
+        );
         assert_eq!(client.current_subscribe_interval_ms(), 5000);
         client.notify_window_state(true);
         assert_eq!(client.current_subscribe_interval_ms(), 1000);
@@ -875,7 +886,10 @@ mod tests {
 
     #[test]
     fn gui_status_reflects_disconnected_defaults() {
-        let client = IpcClient::new(Arc::new(MockDisplay::new()));
+        let client = IpcClient::new_with_socket(
+            Arc::new(MockDisplay::new()),
+            resolve_socket_endpoint(None),
+        );
         let status = client.gui_status_json();
         assert_eq!(status["connected"], serde_json::json!(false));
         assert!(status["backend"].is_null());
