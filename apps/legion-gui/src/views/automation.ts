@@ -1237,6 +1237,21 @@ export class AutomationView {
     } else if (this.configDraft && (capsChanged || langChanged)) {
       this.lastCapsKey = capsKey;
       this.renderAllForms();
+    } else if (this.configDraft && state.config && !this.isConfigDraftDirty(state)) {
+      this.configDraft.allow_custom_on_low_wattage = state.config.allow_custom_on_low_wattage;
+      this.configDraft.allow_performance_on_battery = state.config.allow_performance_on_battery;
+      const customInp = this.root.querySelector<HTMLInputElement>(
+        'input[data-cfg="allow_custom_on_low_wattage"]'
+      );
+      if (customInp && customInp.checked !== state.config.allow_custom_on_low_wattage) {
+        customInp.checked = state.config.allow_custom_on_low_wattage;
+      }
+      const perfInp = this.root.querySelector<HTMLInputElement>(
+        'input[data-cfg="allow_performance_on_battery"]'
+      );
+      if (perfInp && perfInp.checked !== state.config.allow_performance_on_battery) {
+        perfInp.checked = state.config.allow_performance_on_battery;
+      }
     }
 
     const level = state.deviceState?.keyboard_backlight ?? state.config?.keyboard_backlight ?? null;
@@ -2238,10 +2253,16 @@ export class AutomationView {
           if (key === "auto_switch_preset") this.configDraft.auto_switch_preset = inp.checked;
           if (key === "auto_switch_refresh_rate")
             this.configDraft.auto_switch_refresh_rate = inp.checked;
-          if (key === "allow_performance_on_battery")
+          if (key === "allow_performance_on_battery") {
             this.configDraft.allow_performance_on_battery = inp.checked;
-          if (key === "allow_custom_on_low_wattage")
+            void this.saveConfig(false).then(() => showToast(t("automation.toastSaved")));
+            return;
+          }
+          if (key === "allow_custom_on_low_wattage") {
             this.configDraft.allow_custom_on_low_wattage = inp.checked;
+            void this.saveConfig(false).then(() => showToast(t("automation.toastSaved")));
+            return;
+          }
         } else if (key === "power_source_debounce_ms") {
           this.configDraft.power_source_debounce_ms = Math.max(0, Math.round(Number(inp.value) || 0));
         }
@@ -2306,29 +2327,21 @@ export class AutomationView {
     const state = store.getState();
     const latest = state.config;
     const ds = state.deviceState;
+    const base = latest ? structuredClone(latest) : cloneConfig(draft);
+    const clonedDraft = cloneConfig(draft);
     return {
-      ...cloneConfig(draft),
-      presets: latest
-        ? latest.presets.map((p) => ({
-            ...p,
-            soft_limits: p.soft_limits ? { ...p.soft_limits } : null,
-          }))
-        : draft.presets,
-      saved_fan_curve: latest
-        ? latest.saved_fan_curve
-          ? { points: latest.saved_fan_curve.points.map((pt) => ({ ...pt })) }
-          : null
-        : draft.saved_fan_curve,
-      mini_fan_curve: ds
-        ? ds.toggles.mini_fan_curve
-        : latest
-          ? latest.mini_fan_curve
-          : draft.mini_fan_curve,
-      keyboard_backlight: ds
-        ? ds.keyboard_backlight
-        : latest
-          ? latest.keyboard_backlight
-          : draft.keyboard_backlight,
+      ...base,
+      allow_performance_on_battery: clonedDraft.allow_performance_on_battery,
+      allow_custom_on_low_wattage: clonedDraft.allow_custom_on_low_wattage,
+      auto_switch_preset: clonedDraft.auto_switch_preset,
+      auto_switch_refresh_rate: clonedDraft.auto_switch_refresh_rate,
+      power_source_debounce_ms: clonedDraft.power_source_debounce_ms,
+      thermal_guard: clonedDraft.thermal_guard,
+      automation: clonedDraft.automation,
+      quick_actions: clonedDraft.quick_actions,
+      notifications: clonedDraft.notifications,
+      mini_fan_curve: ds ? ds.toggles.mini_fan_curve : base.mini_fan_curve,
+      keyboard_backlight: ds ? ds.keyboard_backlight : base.keyboard_backlight,
     };
   }
 

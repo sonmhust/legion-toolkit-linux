@@ -135,6 +135,8 @@ export class DashboardView {
       leases: ds?.active_gpu_leases.length ?? 0,
       boost: ds?.build_boost_active ?? false,
       boostPct: state.config?.power_optimizer.build_boost_battery_pct ?? 65,
+      allowCustomLow: state.config?.allow_custom_on_low_wattage ?? false,
+      allowPerfBat: state.config?.allow_performance_on_battery ?? false,
       batPct: ds?.telemetry.battery_percent ?? null,
       batHealth: ds?.telemetry.battery_health_percent ?? null,
       batWh: ds?.telemetry.battery_energy_now_wh ?? null,

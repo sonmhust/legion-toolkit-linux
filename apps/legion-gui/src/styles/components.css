@@ -1425,6 +1425,7 @@ details.adv-details__body {
 }
 
 .pill-switch {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 8px;
