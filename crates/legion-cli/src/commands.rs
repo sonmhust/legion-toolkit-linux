@@ -1,23 +1,31 @@
 use std::io::Read;
 use std::path::Path;
+use std::process::{Command as ProcessCommand, ExitCode, ExitStatus};
 
 use legion_core::{
-    AppConfig, AutomationRunOutcome, CommandOutcome, DeactivateDgpuResult, DeviceState,
-    DgpuPowerState, DiagnosticsBundle, ExportConfigResult, HelloInfo, ImportConfigParams,
-    ImportConfigResult, PolicyWarning, QuickActionRunOutcome, RunQuickActionParams,
+    AppConfig, AutomationRunOutcome, BuildBoostResult, CommandOutcome, DeactivateDgpuResult,
+    DeviceState, DgpuPowerState, DiagnosticsBundle, ExportConfigResult, GpuAppProfile,
+    HardwareProfileResult, HelloInfo, ImportConfigParams, ImportConfigResult, PolicyWarning,
+    QuickActionRunOutcome, RunQuickActionParams, RuntimeGpuModeResult, SetBuildBoostParams,
+    SetGpuAppsParams, SetRuntimeGpuModeParams, IPC_METHOD_APPLY_POWER_OPTIMIZER,
     IPC_METHOD_DEACTIVATE_DGPU, IPC_METHOD_EXPORT_CONFIG, IPC_METHOD_GET_DIAGNOSTICS,
-    IPC_METHOD_IMPORT_CONFIG, IPC_METHOD_RUN_QUICK_ACTION,
+    IPC_METHOD_GET_HARDWARE_PROFILE, IPC_METHOD_IMPORT_CONFIG, IPC_METHOD_LIST_GPU_APPS,
+    IPC_METHOD_REPROBE_HARDWARE, IPC_METHOD_RUN_QUICK_ACTION, IPC_METHOD_SET_BUILD_BOOST,
+    IPC_METHOD_SET_GPU_APPS, IPC_METHOD_SET_RUNTIME_GPU_MODE,
 };
 
 use crate::cli::{
     gpu_mode_slug, kbd_light_slug, next_cycle_kbd_light, next_cycle_power_mode, power_mode_slug,
-    preset_slug, toggle_slug, Command, ConfigCommand, GpuAction, KbdLightAction, PowerModeAction,
-    PresetAction, QuickActionCommand, RuleCommand, ToggleAction, ToggleValue,
+    preset_slug, toggle_slug, Command, ConfigCommand, GpuAction, GpuAppsAction, KbdLightAction,
+    PowerModeAction, PowerOptimizerAction, PresetAction, QuickActionCommand, RuleCommand,
+    ToggleAction, ToggleValue,
 };
 use crate::client::{CliError, RpcCaller};
 use crate::format::{
-    dgpu_state_label, format_diagnostics, format_gpu_status, format_policy_warning, format_presets,
-    format_quick_actions, format_rules, format_status, format_toggles,
+    dgpu_state_label, format_diagnostics, format_gpu_apps, format_gpu_status,
+    format_hardware_profile, format_policy_warning, format_power_optimizer_status, format_presets,
+    format_quick_actions, format_rules, format_runtime_gpu_mode_result, format_status,
+    format_toggles,
 };
 
 fn print_warnings(warnings: &[PolicyWarning]) {
@@ -272,7 +280,79 @@ fn execute_kbd_light<C: RpcCaller>(
     }
 }
 
-fn execute_gpu<C: RpcCaller>(action: &GpuAction, client: &mut C) -> Result<(), CliError> {
+fn fetch_gpu_apps<C: RpcCaller>(client: &mut C) -> Result<Vec<GpuAppProfile>, CliError> {
+    client.call_typed(IPC_METHOD_LIST_GPU_APPS, serde_json::json!({}))
+}
+
+fn save_gpu_apps<C: RpcCaller>(
+    client: &mut C,
+    apps: Vec<GpuAppProfile>,
+) -> Result<Vec<GpuAppProfile>, CliError> {
+    let params = SetGpuAppsParams { apps };
+    let params_val = serde_json::to_value(&params)
+        .map_err(|err| CliError::Protocol(format!("serialize error: {err}")))?;
+    client.call_typed(IPC_METHOD_SET_GPU_APPS, params_val)
+}
+
+fn upsert_enable_gpu_app(
+    apps: &mut Vec<GpuAppProfile>,
+    app_id: String,
+    name: Option<String>,
+    exec: Option<String>,
+) {
+    if let Some(existing) = apps.iter_mut().find(|a| a.app_id == app_id) {
+        existing.enabled = true;
+        if let Some(new_name) = name {
+            existing.name = new_name;
+        }
+        if let Some(new_exec) = exec {
+            existing.exec_preview = new_exec.clone();
+            existing.custom_binary = Some(new_exec);
+        }
+    } else {
+        let display_name = name.unwrap_or_else(|| app_id.clone());
+        let exec_preview = exec.clone().unwrap_or_default();
+        apps.push(GpuAppProfile {
+            app_id,
+            name: display_name,
+            exec_preview,
+            desktop_file: None,
+            custom_binary: exec,
+            enabled: true,
+        });
+    }
+}
+
+fn execute_gpu_apps<C: RpcCaller>(action: GpuAppsAction, client: &mut C) -> Result<(), CliError> {
+    match action {
+        GpuAppsAction::List => {
+            let apps = fetch_gpu_apps(client)?;
+            print!("{}", format_gpu_apps(&apps));
+            Ok(())
+        }
+        GpuAppsAction::Enable { app_id, name, exec } => {
+            let mut apps = fetch_gpu_apps(client)?;
+            upsert_enable_gpu_app(&mut apps, app_id.clone(), name, exec);
+            save_gpu_apps(client, apps)?;
+            println!("Enabled GPU offload for app '{app_id}'.");
+            Ok(())
+        }
+        GpuAppsAction::Disable { app_id } => {
+            let mut apps = fetch_gpu_apps(client)?;
+            let Some(existing) = apps.iter_mut().find(|a| a.app_id == app_id) else {
+                return Err(CliError::ConfigFile(format!(
+                    "GPU app profile '{app_id}' not found"
+                )));
+            };
+            existing.enabled = false;
+            save_gpu_apps(client, apps)?;
+            println!("Disabled GPU offload for app '{app_id}'.");
+            Ok(())
+        }
+    }
+}
+
+fn execute_gpu<C: RpcCaller>(action: GpuAction, client: &mut C) -> Result<(), CliError> {
     match action {
         GpuAction::Status => {
             let hello = fetch_hello(client)?;
@@ -296,6 +376,16 @@ fn execute_gpu<C: RpcCaller>(action: &GpuAction, client: &mut C) -> Result<(), C
             );
             Ok(())
         }
+        GpuAction::RuntimeMode { mode } => {
+            let params = SetRuntimeGpuModeParams { mode };
+            let params_val = serde_json::to_value(&params)
+                .map_err(|err| CliError::Protocol(format!("serialize error: {err}")))?;
+            let result: RuntimeGpuModeResult =
+                client.call_typed(IPC_METHOD_SET_RUNTIME_GPU_MODE, params_val)?;
+            print!("{}", format_runtime_gpu_mode_result(&result));
+            Ok(())
+        }
+        GpuAction::Apps { action } => execute_gpu_apps(action, client),
         GpuAction::Deactivate => {
             let result: DeactivateDgpuResult =
                 client.call_typed(IPC_METHOD_DEACTIVATE_DGPU, serde_json::json!({}))?;
@@ -412,18 +502,152 @@ fn execute_config<C: RpcCaller>(action: ConfigCommand, client: &mut C) -> Result
     }
 }
 
-pub fn execute<C: RpcCaller>(command: Command, client: &mut C) -> Result<(), CliError> {
+fn execute_power_optimizer<C: RpcCaller>(
+    action: PowerOptimizerAction,
+    client: &mut C,
+) -> Result<(), CliError> {
+    match action {
+        PowerOptimizerAction::Status => {
+            let config = fetch_config(client)?;
+            let state = fetch_state(client)?;
+            print!("{}", format_power_optimizer_status(&config.power_optimizer, &state));
+            Ok(())
+        }
+        PowerOptimizerAction::Apply => {
+            let outcome: CommandOutcome =
+                client.call_typed(IPC_METHOD_APPLY_POWER_OPTIMIZER, serde_json::json!({}))?;
+            print_warnings(&outcome.warnings);
+            println!("Applied power optimizer tuning.");
+            Ok(())
+        }
+    }
+}
+
+fn exit_status_code(status: ExitStatus) -> u8 {
+    if let Some(code) = status.code() {
+        return code.clamp(0, 255) as u8;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            return (128 + sig).clamp(1, 255) as u8;
+        }
+    }
+    1
+}
+
+fn build_boost_command(command: &[String]) -> ProcessCommand {
+    #[cfg(unix)]
+    {
+        let mut cmd = ProcessCommand::new("nice");
+        cmd.args(["-n", "19", "ionice", "-c", "3"]);
+        cmd.args(command);
+        cmd
+    }
+    #[cfg(not(unix))]
+    {
+        let mut cmd = ProcessCommand::new(&command[0]);
+        if command.len() > 1 {
+            cmd.args(&command[1..]);
+        }
+        cmd
+    }
+}
+
+fn set_build_boost<C: RpcCaller>(
+    client: &mut C,
+    active: bool,
+    duration_secs: Option<u64>,
+) -> Result<BuildBoostResult, CliError> {
+    let params = SetBuildBoostParams {
+        active,
+        duration_secs,
+    };
+    let params_val = serde_json::to_value(&params)
+        .map_err(|err| CliError::Protocol(format!("serialize error: {err}")))?;
+    client.call_typed(IPC_METHOD_SET_BUILD_BOOST, params_val)
+}
+
+fn execute_boost<C: RpcCaller>(
+    duration_secs: Option<u64>,
+    command: Vec<String>,
+    client: &mut C,
+) -> Result<ExitCode, CliError> {
+    let start_res = set_build_boost(client, true, duration_secs)?;
+    eprintln!(
+        "Build boost active (battery max perf: {}%)",
+        start_res.battery_max_perf_pct
+    );
+
+    let mut cmd = build_boost_command(&command);
+    let run_result = cmd.status();
+
+    // Always deactivate build boost on exit, even if spawn fails or command exits non-zero.
+    if let Err(err) = set_build_boost(client, false, None) {
+        eprintln!("warning: failed to deactivate build boost: {err}");
+    }
+
+    match run_result {
+        Ok(status) => Ok(ExitCode::from(exit_status_code(status))),
+        Err(err) => Err(CliError::ConfigFile(format!(
+            "failed to run boosted command '{}': {err}",
+            command[0]
+        ))),
+    }
+}
+
+fn execute_hardware_probe<C: RpcCaller>(
+    reprobe: bool,
+    json: bool,
+    client: &mut C,
+) -> Result<(), CliError> {
+    let method = if reprobe {
+        IPC_METHOD_REPROBE_HARDWARE
+    } else {
+        IPC_METHOD_GET_HARDWARE_PROFILE
+    };
+    let result: HardwareProfileResult = client.call_typed(method, serde_json::json!({}))?;
+    if json {
+        let pretty = serde_json::to_string_pretty(&result.profile)
+            .map_err(|err| CliError::Protocol(format!("JSON format error: {err}")))?;
+        println!("{pretty}");
+    } else {
+        print!("{}", format_hardware_profile(&result.profile));
+    }
+    Ok(())
+}
+
+pub fn execute<C: RpcCaller>(command: Command, client: &mut C) -> Result<ExitCode, CliError> {
     match command {
-        Command::Status { json } => execute_status(json, client),
-        Command::PowerMode { action } => execute_power_mode(&action, client),
-        Command::Preset { action } => execute_preset(&action, client),
-        Command::Toggle { action } => execute_toggle(&action, client),
-        Command::KbdLight { action } => execute_kbd_light(&action, client),
-        Command::Gpu { action } => execute_gpu(&action, client),
-        Command::QuickAction { action } => execute_quick_action(action, client),
-        Command::Rule { action } => execute_rule(action, client),
-        Command::Diagnostics { json } => execute_diagnostics(json, client),
-        Command::Config { action } => execute_config(action, client),
+        Command::Status { json } => execute_status(json, client).map(|()| ExitCode::SUCCESS),
+        Command::PowerMode { action } => {
+            execute_power_mode(&action, client).map(|()| ExitCode::SUCCESS)
+        }
+        Command::Preset { action } => execute_preset(&action, client).map(|()| ExitCode::SUCCESS),
+        Command::Toggle { action } => execute_toggle(&action, client).map(|()| ExitCode::SUCCESS),
+        Command::KbdLight { action } => {
+            execute_kbd_light(&action, client).map(|()| ExitCode::SUCCESS)
+        }
+        Command::Gpu { action } => execute_gpu(action, client).map(|()| ExitCode::SUCCESS),
+        Command::QuickAction { action } => {
+            execute_quick_action(action, client).map(|()| ExitCode::SUCCESS)
+        }
+        Command::Rule { action } => execute_rule(action, client).map(|()| ExitCode::SUCCESS),
+        Command::Diagnostics { json } => {
+            execute_diagnostics(json, client).map(|()| ExitCode::SUCCESS)
+        }
+        Command::Config { action } => execute_config(action, client).map(|()| ExitCode::SUCCESS),
+        Command::PowerOptimizer { action } => {
+            execute_power_optimizer(action, client).map(|()| ExitCode::SUCCESS)
+        }
+        Command::Boost {
+            duration_secs,
+            command,
+        } => execute_boost(duration_secs, command, client),
+        Command::HardwareProbe { reprobe, json } => {
+            execute_hardware_probe(reprobe, json, client).map(|()| ExitCode::SUCCESS)
+        }
     }
 }
 
@@ -433,8 +657,9 @@ mod tests {
     use std::collections::VecDeque;
 
     use legion_core::{
-        Capabilities, DeviceInfo, DgpuStatus, FanCurve, GpuWorkingMode, KeyboardBacklight,
-        PowerMode, PowerSource, Telemetry, Toggle, ToggleStates, PROTOCOL_VERSION,
+        Capabilities, DeviceInfo, DgpuStatus, FanCurve, GpuWorkingMode, HardwareProfile,
+        KeyboardBacklight, PowerMode, PowerSource, RuntimeGpuMode, Telemetry, Toggle, ToggleStates,
+        PROTOCOL_VERSION,
     };
 
     struct MockRpc {
@@ -480,8 +705,13 @@ mod tests {
             target_refresh_hz: 60,
             fan_curve: FanCurve::default(),
             gpu_mode: GpuWorkingMode::Hybrid,
+            runtime_gpu_mode: RuntimeGpuMode::Hybrid,
+            gpu_vfs_locked: true,
+            active_gpu_leases: vec![],
+            build_boost_active: false,
             dgpu_status: DgpuStatus::default(),
             device_info: DeviceInfo::default(),
+            hardware_profile: None,
         }
     }
 
@@ -503,13 +733,16 @@ mod tests {
             .unwrap()),
         ]);
 
-        execute(
-            Command::PowerMode {
-                action: PowerModeAction::Cycle,
-            },
-            &mut rpc,
-        )
-        .expect("cycle on battery should wrap gracefully to quiet");
+        assert_eq!(
+            execute(
+                Command::PowerMode {
+                    action: PowerModeAction::Cycle,
+                },
+                &mut rpc,
+            )
+            .expect("cycle on battery should wrap gracefully to quiet"),
+            ExitCode::SUCCESS
+        );
 
         assert_eq!(rpc.calls.len(), 3);
         assert_eq!(rpc.calls[0].0, "get_state");
@@ -571,16 +804,19 @@ mod tests {
             .unwrap()),
         ]);
 
-        execute(
-            Command::Toggle {
-                action: ToggleAction::Set {
-                    name: Toggle::FnLock,
-                    value: ToggleValue::Toggle,
+        assert_eq!(
+            execute(
+                Command::Toggle {
+                    action: ToggleAction::Set {
+                        name: Toggle::FnLock,
+                        value: ToggleValue::Toggle,
+                    },
                 },
-            },
-            &mut rpc,
-        )
-        .expect("toggle flip should succeed");
+                &mut rpc,
+            )
+            .expect("toggle flip should succeed"),
+            ExitCode::SUCCESS
+        );
 
         assert_eq!(rpc.calls.len(), 3);
         assert_eq!(rpc.calls[2].0, "set_toggle");
@@ -611,25 +847,31 @@ mod tests {
             Ok(serde_json::to_value(&rule_outcome).unwrap()),
         ]);
 
-        execute(
-            Command::QuickAction {
-                action: QuickActionCommand::Run {
-                    id: "silent-battery".to_string(),
+        assert_eq!(
+            execute(
+                Command::QuickAction {
+                    action: QuickActionCommand::Run {
+                        id: "silent-battery".to_string(),
+                    },
                 },
-            },
-            &mut rpc,
-        )
-        .expect("quick-action run");
+                &mut rpc,
+            )
+            .expect("quick-action run"),
+            ExitCode::SUCCESS
+        );
 
-        execute(
-            Command::Rule {
-                action: RuleCommand::Run {
-                    id: "ac_connected".to_string(),
+        assert_eq!(
+            execute(
+                Command::Rule {
+                    action: RuleCommand::Run {
+                        id: "ac_connected".to_string(),
+                    },
                 },
-            },
-            &mut rpc,
-        )
-        .expect("rule run");
+                &mut rpc,
+            )
+            .expect("rule run"),
+            ExitCode::SUCCESS
+        );
 
         assert_eq!(rpc.calls[0].0, IPC_METHOD_RUN_QUICK_ACTION);
         assert_eq!(rpc.calls[0].1["id"], "silent-battery");
@@ -692,5 +934,308 @@ mod tests {
             format_deactivate_dgpu_result(&killed_and_slept),
             "Terminated dGPU PIDs [1234, 5678] — dGPU powered off / suspended (state: Suspended (D3cold))."
         );
+    }
+
+    #[test]
+    fn gpu_runtime_mode_sends_expected_ipc() {
+        let state = state_with_mode(PowerMode::Balanced, PowerSource::AcFull);
+        let result = RuntimeGpuModeResult {
+            mode: RuntimeGpuMode::IntegratedOnly,
+            vfs_locked: true,
+            dgpu_status: state.dgpu_status.clone(),
+            active_leases: vec![],
+            state,
+        };
+        let mut rpc = MockRpc::new(vec![Ok(serde_json::to_value(&result).unwrap())]);
+
+        assert_eq!(
+            execute(
+                Command::Gpu {
+                    action: GpuAction::RuntimeMode {
+                        mode: RuntimeGpuMode::IntegratedOnly,
+                    },
+                },
+                &mut rpc,
+            )
+            .expect("runtime-mode should succeed"),
+            ExitCode::SUCCESS
+        );
+
+        assert_eq!(rpc.calls.len(), 1);
+        assert_eq!(rpc.calls[0].0, IPC_METHOD_SET_RUNTIME_GPU_MODE);
+        assert_eq!(rpc.calls[0].1["mode"], "IntegratedOnly");
+    }
+
+    #[test]
+    fn gpu_apps_list_enable_and_disable() {
+        let existing = vec![GpuAppProfile {
+            app_id: "blender".to_string(),
+            name: "Blender".to_string(),
+            exec_preview: "/usr/bin/blender".to_string(),
+            desktop_file: None,
+            custom_binary: None,
+            enabled: false,
+        }];
+
+        // List (raw array shape)
+        let mut rpc = MockRpc::new(vec![Ok(serde_json::to_value(&existing).unwrap())]);
+        assert_eq!(
+            execute(
+                Command::Gpu {
+                    action: GpuAction::Apps {
+                        action: GpuAppsAction::List,
+                    },
+                },
+                &mut rpc,
+            )
+            .expect("gpu apps list"),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(rpc.calls[0].0, IPC_METHOD_LIST_GPU_APPS);
+
+        // Enable existing
+        let mut rpc = MockRpc::new(vec![
+            Ok(serde_json::to_value(&existing).unwrap()),
+            Ok(serde_json::to_value(&existing).unwrap()),
+        ]);
+        assert_eq!(
+            execute(
+                Command::Gpu {
+                    action: GpuAction::Apps {
+                        action: GpuAppsAction::Enable {
+                            app_id: "blender".to_string(),
+                            name: Some("Blender 4".to_string()),
+                            exec: Some("/opt/blender/blender".to_string()),
+                        },
+                    },
+                },
+                &mut rpc,
+            )
+            .expect("gpu apps enable existing"),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(rpc.calls[1].0, IPC_METHOD_SET_GPU_APPS);
+        assert_eq!(rpc.calls[1].1["apps"][0]["enabled"], true);
+        assert_eq!(rpc.calls[1].1["apps"][0]["name"], "Blender 4");
+        assert_eq!(
+            rpc.calls[1].1["apps"][0]["custom_binary"],
+            "/opt/blender/blender"
+        );
+
+        // Enable new app
+        let mut rpc = MockRpc::new(vec![
+            Ok(serde_json::to_value(&existing).unwrap()),
+            Ok(serde_json::to_value(&existing).unwrap()),
+        ]);
+        assert_eq!(
+            execute(
+                Command::Gpu {
+                    action: GpuAction::Apps {
+                        action: GpuAppsAction::Enable {
+                            app_id: "davinci".to_string(),
+                            name: None,
+                            exec: Some("/opt/resolve/bin/resolve".to_string()),
+                        },
+                    },
+                },
+                &mut rpc,
+            )
+            .expect("gpu apps enable new"),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(rpc.calls[1].1["apps"].as_array().unwrap().len(), 2);
+        assert_eq!(rpc.calls[1].1["apps"][1]["app_id"], "davinci");
+        assert_eq!(rpc.calls[1].1["apps"][1]["enabled"], true);
+
+        // Disable missing app errors cleanly
+        let mut rpc = MockRpc::new(vec![Ok(serde_json::to_value(&existing).unwrap())]);
+        let err = execute(
+            Command::Gpu {
+                action: GpuAction::Apps {
+                    action: GpuAppsAction::Disable {
+                        app_id: "nonexistent".to_string(),
+                    },
+                },
+            },
+            &mut rpc,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("nonexistent"));
+
+        // Disable existing app
+        let mut enabled = existing;
+        enabled[0].enabled = true;
+        let mut rpc = MockRpc::new(vec![
+            Ok(serde_json::to_value(&enabled).unwrap()),
+            Ok(serde_json::to_value(&enabled).unwrap()),
+        ]);
+        assert_eq!(
+            execute(
+                Command::Gpu {
+                    action: GpuAction::Apps {
+                        action: GpuAppsAction::Disable {
+                            app_id: "blender".to_string(),
+                        },
+                    },
+                },
+                &mut rpc,
+            )
+            .expect("gpu apps disable existing"),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(rpc.calls[1].1["apps"][0]["enabled"], false);
+    }
+
+    #[test]
+    fn power_optimizer_status_and_apply() {
+        let cfg = AppConfig::default();
+        let state = state_with_mode(PowerMode::Quiet, PowerSource::Battery);
+        let mut rpc = MockRpc::new(vec![
+            Ok(serde_json::to_value(&cfg).unwrap()),
+            Ok(serde_json::to_value(&state).unwrap()),
+            Ok(serde_json::to_value(CommandOutcome {
+                state: state.clone(),
+                warnings: vec![],
+            })
+            .unwrap()),
+        ]);
+
+        assert_eq!(
+            execute(
+                Command::PowerOptimizer {
+                    action: PowerOptimizerAction::Status,
+                },
+                &mut rpc,
+            )
+            .expect("power-optimizer status"),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            execute(
+                Command::PowerOptimizer {
+                    action: PowerOptimizerAction::Apply,
+                },
+                &mut rpc,
+            )
+            .expect("power-optimizer apply"),
+            ExitCode::SUCCESS
+        );
+
+        assert_eq!(rpc.calls[0].0, "get_config");
+        assert_eq!(rpc.calls[1].0, "get_state");
+        assert_eq!(rpc.calls[2].0, IPC_METHOD_APPLY_POWER_OPTIMIZER);
+    }
+
+    #[test]
+    fn boost_always_deactivates_on_success_failure_and_spawn_error() {
+        let boost_on = BuildBoostResult {
+            active: true,
+            battery_max_perf_pct: 65,
+            expires_at_ms: Some(123456),
+        };
+        let boost_off = BuildBoostResult {
+            active: false,
+            battery_max_perf_pct: 75,
+            expires_at_ms: None,
+        };
+
+        // 1. Successful command
+        let mut rpc = MockRpc::new(vec![
+            Ok(serde_json::to_value(&boost_on).unwrap()),
+            Ok(serde_json::to_value(&boost_off).unwrap()),
+        ]);
+        let code = execute(
+            Command::Boost {
+                duration_secs: Some(120),
+                command: vec!["true".to_string()],
+            },
+            &mut rpc,
+        )
+        .expect("boost true");
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(rpc.calls.len(), 2);
+        assert_eq!(rpc.calls[0].0, IPC_METHOD_SET_BUILD_BOOST);
+        assert_eq!(rpc.calls[0].1["active"], true);
+        assert_eq!(rpc.calls[0].1["duration_secs"], 120);
+        assert_eq!(rpc.calls[1].0, IPC_METHOD_SET_BUILD_BOOST);
+        assert_eq!(rpc.calls[1].1["active"], false);
+
+        // 2. Non-zero exit command still deactivates boost and propagates code
+        let mut rpc = MockRpc::new(vec![
+            Ok(serde_json::to_value(&boost_on).unwrap()),
+            Ok(serde_json::to_value(&boost_off).unwrap()),
+        ]);
+        let code = execute(
+            Command::Boost {
+                duration_secs: None,
+                command: vec!["sh".to_string(), "-c".to_string(), "exit 7".to_string()],
+            },
+            &mut rpc,
+        )
+        .expect("boost exit 7");
+        assert_eq!(code, ExitCode::from(7));
+        assert_eq!(rpc.calls.len(), 2);
+        assert_eq!(rpc.calls[1].1["active"], false);
+
+        // 3. Missing command still deactivates boost
+        let mut rpc = MockRpc::new(vec![
+            Ok(serde_json::to_value(&boost_on).unwrap()),
+            Ok(serde_json::to_value(&boost_off).unwrap()),
+        ]);
+        let code_or_err = execute(
+            Command::Boost {
+                duration_secs: None,
+                command: vec!["/nonexistent/boosted-cmd-xyz".to_string()],
+            },
+            &mut rpc,
+        );
+        // Under Unix, `nice -n 19 ionice -c 3 <missing>` returns non-zero exit code (127).
+        // On platforms without `nice`, it returns Err. Either way, boost MUST be turned off.
+        if let Ok(c) = code_or_err {
+            assert_ne!(c, ExitCode::SUCCESS);
+        }
+        assert_eq!(rpc.calls.len(), 2);
+        assert_eq!(rpc.calls[1].1["active"], false);
+    }
+
+    #[test]
+    fn hardware_probe_calls_cached_or_reprobe_methods() {
+        let profile = HardwareProfile {
+            sys_vendor: "LENOVO".to_string(),
+            product_name: "82RF".to_string(),
+            ..HardwareProfile::default()
+        };
+        let result = HardwareProfileResult { profile };
+
+        let mut rpc = MockRpc::new(vec![
+            Ok(serde_json::to_value(&result).unwrap()),
+            Ok(serde_json::to_value(&result).unwrap()),
+        ]);
+
+        assert_eq!(
+            execute(
+                Command::HardwareProbe {
+                    reprobe: false,
+                    json: false,
+                },
+                &mut rpc,
+            )
+            .expect("hardware-probe cached"),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            execute(
+                Command::HardwareProbe {
+                    reprobe: true,
+                    json: true,
+                },
+                &mut rpc,
+            )
+            .expect("hardware-probe reprobe json"),
+            ExitCode::SUCCESS
+        );
+
+        assert_eq!(rpc.calls[0].0, IPC_METHOD_GET_HARDWARE_PROFILE);
+        assert_eq!(rpc.calls[1].0, IPC_METHOD_REPROBE_HARDWARE);
     }
 }

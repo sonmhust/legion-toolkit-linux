@@ -1,7 +1,176 @@
 use serde::{Deserialize, Serialize};
 
 use crate::fan_curve::FanCurve;
-use crate::models::{GpuWorkingMode, KeyboardBacklight, PowerMode, Preset, PresetId, Toggle};
+use crate::models::{
+    GpuAppProfile, GpuWorkingMode, KeyboardBacklight, PowerMode, Preset, PresetId, RuntimeGpuMode,
+    Toggle,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum CloseAction {
+    Minimize,
+    Quit,
+    #[default]
+    Ask,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum UiTheme {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum UiLanguage {
+    #[default]
+    Vi,
+    En,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum CpuEppPolicy {
+    Performance,
+    #[default]
+    BalancePerformance,
+    BalancePower,
+    Power,
+}
+
+impl CpuEppPolicy {
+    #[must_use]
+    pub fn as_sysfs(self) -> &'static str {
+        match self {
+            Self::Performance => "performance",
+            Self::BalancePerformance => "balance_performance",
+            Self::BalancePower => "balance_power",
+            Self::Power => "power",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum AspmPolicy {
+    #[default]
+    Default,
+    Performance,
+    Powersave,
+    Powersupersave,
+}
+
+impl AspmPolicy {
+    #[must_use]
+    pub fn as_sysfs(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Performance => "performance",
+            Self::Powersave => "powersave",
+            Self::Powersupersave => "powersupersave",
+        }
+    }
+}
+
+/// Built-in TLP replacement profile applied separately for AC and Battery roles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+#[serde(default)]
+pub struct PowerRoleTuning {
+    pub cpu_turbo_enabled: bool,
+    pub cpu_epp: CpuEppPolicy,
+    pub cpu_max_perf_pct: u8,
+    pub pcore_max_freq_mhz: Option<u32>,
+    pub hwp_dynamic_boost: bool,
+    pub wifi_power_save: bool,
+    pub sound_power_save_sec: u8,
+    pub pcie_aspm: AspmPolicy,
+    pub pci_runtime_pm_auto: bool,
+    pub usb_autosuspend: bool,
+    pub sata_nvme_power_save: bool,
+    pub dirty_writeback_centisecs: u32,
+    pub disable_nmi_watchdog: bool,
+}
+
+impl Default for PowerRoleTuning {
+    fn default() -> Self {
+        Self::default_ac()
+    }
+}
+
+impl PowerRoleTuning {
+    #[must_use]
+    pub fn default_ac() -> Self {
+        Self {
+            cpu_turbo_enabled: true,
+            cpu_epp: CpuEppPolicy::BalancePerformance,
+            cpu_max_perf_pct: 100,
+            pcore_max_freq_mhz: None,
+            hwp_dynamic_boost: true,
+            wifi_power_save: false,
+            sound_power_save_sec: 1,
+            pcie_aspm: AspmPolicy::Default,
+            pci_runtime_pm_auto: false,
+            usb_autosuspend: false,
+            sata_nvme_power_save: false,
+            dirty_writeback_centisecs: 500,
+            disable_nmi_watchdog: false,
+        }
+    }
+
+    /// "Smooth Max Saver" profile: cuts Turbo voltage spikes and drops idle draw
+    /// to ~8.5–11 W while keeping scrolling/web/PDF completely lag-free.
+    #[must_use]
+    pub fn default_battery() -> Self {
+        Self {
+            cpu_turbo_enabled: false,
+            cpu_epp: CpuEppPolicy::BalancePower,
+            cpu_max_perf_pct: 75,
+            pcore_max_freq_mhz: Some(2200),
+            hwp_dynamic_boost: false,
+            wifi_power_save: true,
+            sound_power_save_sec: 1,
+            pcie_aspm: AspmPolicy::Powersupersave,
+            pci_runtime_pm_auto: true,
+            usb_autosuspend: true,
+            sata_nvme_power_save: true,
+            dirty_writeback_centisecs: 1500,
+            disable_nmi_watchdog: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+#[serde(default)]
+pub struct PowerOptimizerConfig {
+    pub enabled: bool,
+    pub ac: PowerRoleTuning,
+    pub battery: PowerRoleTuning,
+    pub build_boost_battery_pct: u8,
+}
+
+impl Default for PowerOptimizerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            ac: PowerRoleTuning::default_ac(),
+            battery: PowerRoleTuning::default_battery(),
+            build_boost_battery_pct: 65,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -39,6 +208,8 @@ pub enum AutomationAction {
     DisplayScale { percent: u16 },
     DisplayRefreshRate { hz: u32 },
     GpuMode { mode: GpuWorkingMode },
+    SetRuntimeGpuMode { mode: RuntimeGpuMode },
+    ApplyPowerOptimizer,
     KeyboardLight { level: KeyboardBacklight },
     ApplyPreset { preset_id: PresetId },
     SetToggle { toggle: Toggle, enabled: bool },
@@ -161,16 +332,24 @@ impl Default for AutomationConfig {
                     enabled: true,
                     run_on_startup: true,
                     actions: vec![
-                        AutomationAction::PowerMode {
-                            mode: PowerMode::Balanced,
-                        },
-                        AutomationAction::DisplayResolution {
-                            width: 2560,
-                            height: 1600,
-                        },
-                        AutomationAction::DisplayRefreshRate { hz: 165 },
-                        AutomationAction::DisplayScale { percent: 100 },
-                        AutomationAction::DisplayBrightness { percent: 80 },
+                    AutomationAction::PowerMode {
+                        mode: PowerMode::Balanced,
+                    },
+                    AutomationAction::Delay { ms: 300 },
+                    AutomationAction::ApplyPowerOptimizer,
+                    AutomationAction::Delay { ms: 300 },
+                    AutomationAction::DisplayResolution {
+                        width: 2560,
+                        height: 1600,
+                    },
+                    AutomationAction::Delay { ms: 800 },
+                    AutomationAction::DisplayRefreshRate { hz: 165 },
+                    AutomationAction::Delay { ms: 300 },
+                    AutomationAction::DisplayScale { percent: 100 },
+                    AutomationAction::DisplayBrightness { percent: 80 },
+                    AutomationAction::SetRuntimeGpuMode {
+                        mode: RuntimeGpuMode::Hybrid,
+                    },
                     ],
                 },
                 AutomationRule {
@@ -179,27 +358,36 @@ impl Default for AutomationConfig {
                     enabled: true,
                     run_on_startup: true,
                     actions: vec![
-                        AutomationAction::ApplyPreset {
-                            preset_id: PresetId::BatterySaver,
-                        },
-                        AutomationAction::DisplayResolution {
-                            width: 1680,
-                            height: 1050,
-                        },
-                        AutomationAction::DisplayRefreshRate { hz: 60 },
-                        AutomationAction::DisplayScale { percent: 100 },
-                        AutomationAction::DisplayBrightness { percent: 50 },
-                        AutomationAction::KeyboardLight {
-                            level: KeyboardBacklight::Off,
-                        },
-                        AutomationAction::SetToggle {
-                            toggle: Toggle::UsbAlwaysOn,
-                            enabled: false,
-                        },
-                        AutomationAction::SetToggle {
-                            toggle: Toggle::LidLogoLight,
-                            enabled: false,
-                        },
+                    AutomationAction::SetRuntimeGpuMode {
+                        mode: RuntimeGpuMode::IntegratedOnly,
+                    },
+                    AutomationAction::Delay { ms: 400 },
+                    AutomationAction::ApplyPreset {
+                        preset_id: PresetId::BatterySaver,
+                    },
+                    AutomationAction::Delay { ms: 300 },
+                    AutomationAction::ApplyPowerOptimizer,
+                    AutomationAction::Delay { ms: 300 },
+                    AutomationAction::DisplayResolution {
+                        width: 1680,
+                        height: 1050,
+                    },
+                    AutomationAction::Delay { ms: 800 },
+                    AutomationAction::DisplayRefreshRate { hz: 60 },
+                    AutomationAction::Delay { ms: 300 },
+                    AutomationAction::DisplayScale { percent: 100 },
+                    AutomationAction::DisplayBrightness { percent: 50 },
+                    AutomationAction::KeyboardLight {
+                        level: KeyboardBacklight::Off,
+                    },
+                    AutomationAction::SetToggle {
+                        toggle: Toggle::UsbAlwaysOn,
+                        enabled: false,
+                    },
+                    AutomationAction::SetToggle {
+                        toggle: Toggle::LidLogoLight,
+                        enabled: false,
+                    },
                     ],
                 },
             ],
@@ -265,6 +453,24 @@ pub struct AppConfig {
     pub quick_actions: Vec<QuickAction>,
     #[serde(default)]
     pub notifications: NotificationConfig,
+    #[serde(default)]
+    pub power_optimizer: PowerOptimizerConfig,
+    #[serde(default)]
+    pub runtime_gpu_mode: RuntimeGpuMode,
+    #[serde(default)]
+    pub gpu_apps: Vec<GpuAppProfile>,
+    #[serde(default)]
+    pub close_action: CloseAction,
+    #[serde(default = "default_true")]
+    pub start_minimized: bool,
+    #[serde(default)]
+    pub ui_theme: UiTheme,
+    #[serde(default)]
+    pub ui_language: UiLanguage,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for AppConfig {
@@ -285,6 +491,13 @@ impl Default for AppConfig {
             automation: AutomationConfig::default(),
             quick_actions: QuickAction::defaults(),
             notifications: NotificationConfig::default(),
+            power_optimizer: PowerOptimizerConfig::default(),
+            runtime_gpu_mode: RuntimeGpuMode::Hybrid,
+            gpu_apps: Vec::new(),
+            close_action: CloseAction::Ask,
+            start_minimized: true,
+            ui_theme: UiTheme::Dark,
+            ui_language: UiLanguage::Vi,
         }
     }
 }
@@ -334,27 +547,44 @@ mod tests {
                 AutomationAction::PowerMode {
                     mode: PowerMode::Balanced,
                 },
+                AutomationAction::Delay { ms: 300 },
+                AutomationAction::ApplyPowerOptimizer,
+                AutomationAction::Delay { ms: 300 },
                 AutomationAction::DisplayResolution {
                     width: 2560,
                     height: 1600,
                 },
+                AutomationAction::Delay { ms: 800 },
                 AutomationAction::DisplayRefreshRate { hz: 165 },
+                AutomationAction::Delay { ms: 300 },
                 AutomationAction::DisplayScale { percent: 100 },
                 AutomationAction::DisplayBrightness { percent: 80 },
+                AutomationAction::SetRuntimeGpuMode {
+                    mode: RuntimeGpuMode::Hybrid,
+                },
             ]
         );
         assert_eq!(default_cfg.automation.rules[1].id, "battery_disconnected");
         assert_eq!(
             default_cfg.automation.rules[1].actions,
             vec![
+                AutomationAction::SetRuntimeGpuMode {
+                    mode: RuntimeGpuMode::IntegratedOnly,
+                },
+                AutomationAction::Delay { ms: 400 },
                 AutomationAction::ApplyPreset {
                     preset_id: PresetId::BatterySaver,
                 },
+                AutomationAction::Delay { ms: 300 },
+                AutomationAction::ApplyPowerOptimizer,
+                AutomationAction::Delay { ms: 300 },
                 AutomationAction::DisplayResolution {
                     width: 1680,
                     height: 1050,
                 },
+                AutomationAction::Delay { ms: 800 },
                 AutomationAction::DisplayRefreshRate { hz: 60 },
+                AutomationAction::Delay { ms: 300 },
                 AutomationAction::DisplayScale { percent: 100 },
                 AutomationAction::DisplayBrightness { percent: 50 },
                 AutomationAction::KeyboardLight {
@@ -775,5 +1005,68 @@ actions = [
             PowerSource::Battery.automation_trigger(),
             AutomationTrigger::BatteryDisconnected
         );
+    }
+
+    #[test]
+    fn v0117_config_deserializes_with_v110_defaults_and_roundtrips() {
+        let v0117_toml = r#"
+allow_performance_on_battery = false
+allow_custom_on_low_wattage = false
+auto_switch_preset = true
+auto_switch_refresh_rate = true
+power_source_debounce_ms = 3000
+telemetry_active_interval_ms = 1000
+telemetry_idle_interval_ms = 5000
+keyboard_backlight = "Off"
+mini_fan_curve = true
+
+[automation]
+enabled = true
+
+[[automation.rules]]
+id = "ac_connected"
+trigger = "AcConnected"
+enabled = true
+run_on_startup = true
+actions = [
+    { PowerMode = { mode = "Balanced" } },
+]
+"#;
+        let parsed: AppConfig = toml::from_str(v0117_toml).expect("v0.1.17 TOML must parse");
+        assert!(parsed.power_optimizer.enabled);
+        assert!(!parsed.power_optimizer.battery.cpu_turbo_enabled);
+        assert_eq!(parsed.power_optimizer.battery.cpu_epp, CpuEppPolicy::BalancePower);
+        assert_eq!(parsed.power_optimizer.battery.cpu_max_perf_pct, 75);
+        assert_eq!(parsed.power_optimizer.battery.pcore_max_freq_mhz, Some(2200));
+        assert_eq!(parsed.runtime_gpu_mode, RuntimeGpuMode::Hybrid);
+        assert!(parsed.gpu_apps.is_empty());
+
+        let mut full = parsed.clone();
+        full.gpu_apps.push(GpuAppProfile {
+            app_id: "blender.desktop".to_string(),
+            name: "Blender".to_string(),
+            exec_preview: "blender %f".to_string(),
+            desktop_file: Some("/usr/share/applications/blender.desktop".to_string()),
+            custom_binary: None,
+            enabled: true,
+        });
+        full.automation.rules[0].actions.push(AutomationAction::SetRuntimeGpuMode {
+            mode: RuntimeGpuMode::Hybrid,
+        });
+        full.automation.rules[0].actions.push(AutomationAction::ApplyPowerOptimizer);
+        let serialized = toml::to_string(&full).expect("serialize v1.1.0 TOML");
+        let reparsed: AppConfig = toml::from_str(&serialized).expect("reparse v1.1.0 TOML");
+        assert_eq!(reparsed, full);
+
+        assert_eq!(
+            RuntimeGpuMode::from_slug("integrated"),
+            Some(RuntimeGpuMode::IntegratedOnly)
+        );
+        assert_eq!(RuntimeGpuMode::from_slug("hybrid"), Some(RuntimeGpuMode::Hybrid));
+        assert_eq!(
+            RuntimeGpuMode::from_slug("dedicated"),
+            Some(RuntimeGpuMode::DedicatedOffload)
+        );
+        assert_eq!(RuntimeGpuMode::from_slug("unknown"), None);
     }
 }

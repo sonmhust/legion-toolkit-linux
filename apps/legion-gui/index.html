@@ -1,299 +1,385 @@
 <!doctype html>
-<html lang="en">
+<html lang="vi" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Legion Ctl</title>
+    <meta name="application-name" content="LEGIONLINUXTOOLKIT" />
+    <title>LegionLinuxToolkit</title>
   </head>
   <body>
     <div id="app" class="app-shell">
-      <header class="kpi-strip">
-        <div class="topbar-brand">
-          <span class="brand-mark" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-              <circle cx="12" cy="12" r="9.5" stroke="currentColor" stroke-width="1.6" />
-              <circle cx="12" cy="12" r="2.2" fill="currentColor" />
-              <path
-                d="M12 4.5C13.8 6.4 13.8 8.7 12 9.8M18.5 15.8C16 16.4 14 15.2 13.9 13.1M5.5 15.8C6.1 13.3 8.1 12.1 10.1 13.1"
-                stroke="currentColor"
-                stroke-width="1.6"
-                stroke-linecap="round"
-              />
-            </svg>
-          </span>
-          <div class="brand-text">
-            <span class="brand-title">LEGION CTL</span>
-            <span class="brand-sub" id="brand-model-name">Detecting model...</span>
+      <aside class="sidebar">
+        <div>
+          <div class="sidebar__brand">
+            <span class="brand-mark" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+                <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.8" />
+                <circle cx="12" cy="12" r="2.2" fill="currentColor" />
+                <path
+                  d="M12 4.8C13.6 6.6 13.6 8.8 12 9.9M18.2 15.6C15.9 16.1 14 15 13.9 13M5.8 15.6C6.4 13.2 8.2 12.1 10.1 13"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </span>
+            <div class="brand-text">
+              <span class="brand-title">LegionLinuxToolkit</span>
+              <span class="brand-sub" id="brand-model-name">Đang nhận diện thiết bị...</span>
+            </div>
           </div>
+
+          <nav class="nav-list" role="tablist" aria-label="Điều hướng chính">
+            <button
+              type="button"
+              class="nav-btn is-active"
+              id="tab-dashboard"
+              role="tab"
+              aria-selected="true"
+              aria-controls="view-dashboard"
+              tabindex="0"
+              data-tab="dashboard"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <rect x="3" y="3" width="8" height="8" rx="2" />
+                <rect x="13" y="3" width="8" height="5" rx="2" />
+                <rect x="13" y="10" width="8" height="11" rx="2" />
+                <rect x="3" y="13" width="8" height="8" rx="2" />
+              </svg>
+              <span data-i18n="nav.overview">Tổng quan</span>
+            </button>
+
+            <button
+              type="button"
+              class="nav-btn"
+              id="tab-tuning"
+              role="tab"
+              aria-selected="false"
+              aria-controls="view-tuning"
+              tabindex="-1"
+              data-tab="tuning"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M14 14.76V5a2 2 0 1 0-4 0v9.76a4 4 0 1 0 4 0Z" />
+              </svg>
+              <span data-i18n="nav.tuning">Hiệu năng &amp; Nhiệt</span>
+            </button>
+
+            <button
+              type="button"
+              class="nav-btn"
+              id="tab-hardware"
+              role="tab"
+              aria-selected="false"
+              aria-controls="view-hardware"
+              tabindex="-1"
+              data-tab="hardware"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <rect x="2" y="4" width="20" height="13" rx="2" />
+                <path d="M8 21h8M12 17v4" />
+              </svg>
+              <span data-i18n="nav.hardware">Pin &amp; Ngoại vi</span>
+            </button>
+
+            <button
+              type="button"
+              class="nav-btn"
+              id="tab-automation"
+              role="tab"
+              aria-selected="false"
+              aria-controls="view-automation"
+              tabindex="-1"
+              data-tab="automation"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z" />
+              </svg>
+              <span data-i18n="nav.automation">Tự động hóa</span>
+            </button>
+
+            <button
+              type="button"
+              class="nav-btn"
+              id="tab-settings"
+              role="tab"
+              aria-selected="false"
+              aria-controls="view-settings"
+              tabindex="-1"
+              data-tab="settings"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+              </svg>
+              <span data-i18n="nav.settings">Cài đặt</span>
+            </button>
+
+            <button
+              type="button"
+              class="nav-btn hidden"
+              id="tab-debug"
+              role="tab"
+              aria-selected="false"
+              aria-controls="view-debug"
+              tabindex="-1"
+              data-tab="debug"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M4 7h16M4 12h16M4 17h10" />
+              </svg>
+              <span data-i18n="nav.debug">Giả lập</span>
+            </button>
+          </nav>
         </div>
 
-        <div class="kpi-items" aria-label="Live System Metrics">
-          <div class="kpi-item">
-            <span class="kpi-item__label">Processor</span>
-            <div class="kpi-item__val-row">
-              <span class="kpi-item__num" data-kpi="cpu-temp">--</span>
-              <span class="kpi-item__unit">°C</span>
+        <div class="sidebar__foot">
+          <div class="status-chip">
+            <div class="status-chip__row">
+              <span class="status-chip__key" data-i18n="telemetry.powerMode">Chế độ nguồn</span>
+              <span class="status-chip__val">
+                <span class="led-dot led-dot--balanced" id="sidebar-mode-led"></span>
+                <span id="sidebar-mode-val">--</span>
+              </span>
             </div>
-          </div>
-
-          <div class="kpi-item">
-            <span class="kpi-item__label">Graphics</span>
-            <div class="kpi-item__val-row">
-              <span class="kpi-item__num" data-kpi="gpu-temp">--</span>
-              <span class="kpi-item__unit" data-kpi-unit="gpu-temp">°C</span>
+            <div class="status-chip__row">
+              <span class="status-chip__key" data-i18n="telemetry.powerSource">Nguồn điện</span>
+              <span class="status-chip__val tabular" id="sidebar-source-val">--</span>
             </div>
-          </div>
-
-          <div class="kpi-item">
-            <span class="kpi-item__label">Wall Power</span>
-            <div class="kpi-item__val-row">
-              <span class="kpi-item__num" data-kpi="wall-power">--</span>
-              <span class="kpi-item__unit">W</span>
-            </div>
-          </div>
-
-          <div class="kpi-item">
-            <span class="kpi-item__label">Battery</span>
-            <div class="kpi-item__val-row">
-              <span class="kpi-item__num" data-kpi="battery">--</span>
-              <span class="kpi-item__unit">%</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="kpi-actions">
-          <button
-            type="button"
-            class="btn-circle"
-            id="btn-sync"
-            aria-label="Sync hardware status"
-            title="Sync hardware status"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path
-                d="M20 12a8 8 0 0 1-13.66 5.66M4 12a8 8 0 0 1 13.66-5.66"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linecap="round"
-              />
-              <path
-                d="M17.5 3.5v3.8h-3.8M6.5 20.5v-3.8h3.8"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-          </button>
-
-          <button
-            type="button"
-            class="btn-circle"
-            id="btn-alerts"
-            aria-label="Alerts"
-            title="Alerts"
-            aria-expanded="false"
-            aria-controls="alerts-popover"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path
-                d="M18 8.5a6 6 0 1 0-12 0c0 6-2.5 7.5-2.5 7.5h17S18 14.5 18 8.5Z"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linejoin="round"
-              />
-              <path
-                d="M10.2 19a2 2 0 0 0 3.6 0"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linecap="round"
-              />
-            </svg>
-            <span class="btn-circle__dot hidden" id="alerts-dot" aria-hidden="true"></span>
-          </button>
-
-          <button
-            type="button"
-            class="btn-circle"
-            id="btn-power-info"
-            aria-label="Power details"
-            title="Power details"
-            aria-expanded="false"
-            aria-controls="power-info-popover"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.8" />
-              <path
-                d="M12 11v5M12 7.8h.01"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-              />
-            </svg>
-          </button>
-
-          <div
-            id="alerts-popover"
-            class="popover popover--top-right hidden"
-            role="dialog"
-            aria-label="Active Alerts"
-            hidden
-          >
-            <div class="popover__header">
-              <span class="popover__title">Alerts</span>
-              <span class="badge badge-neutral" id="alerts-count">0</span>
-            </div>
-            <div class="popover__body" id="alerts-popover-body">
-              <p class="popover__empty">Everything looks normal. No active alerts.</p>
-            </div>
-          </div>
-
-          <div
-            id="power-info-popover"
-            class="popover popover--top-right hidden"
-            role="dialog"
-            aria-label="Power and Connection Details"
-            hidden
-          >
-            <div class="popover__header">
-              <span class="popover__title">Power Details</span>
-              <span class="badge badge-neutral" id="power-info-conn">Connecting</span>
-            </div>
-            <div class="popover__body">
-              <div class="popover-kv">
-                <span class="popover-kv__key">Power Source</span>
-                <span class="popover-kv__val" id="power-info-source">--</span>
-              </div>
-              <div class="popover-kv">
-                <span class="popover-kv__key">Screen Refresh</span>
-                <span class="popover-kv__val" id="power-info-hz">-- Hz</span>
-              </div>
-              <div class="popover-kv">
-                <span class="popover-kv__key">Current Mode</span>
-                <span class="popover-kv__val" id="power-info-mode">--</span>
-              </div>
-              <p class="popover__note" id="power-info-summary">
-                Waiting for hardware status.
-              </p>
+            <div class="status-chip__row">
+              <span class="status-chip__key">GPU rời</span>
+              <span class="status-chip__val tabular" id="sidebar-gpu-val">--</span>
             </div>
           </div>
         </div>
-      </header>
+      </aside>
 
-      <div id="conn-banner" class="conn-banner hidden" role="alert">
-        Reconnecting to the power service. Controls will unlock shortly.
+      <div class="main-col">
+        <header class="telemetry-strip">
+          <div class="telemetry-items" aria-label="Thông số hệ thống trực tiếp">
+            <div class="tel-item">
+              <span class="tel-item__label" data-i18n="telemetry.cpu">CPU</span>
+              <span class="tel-item__val" data-kpi="cpu-temp">--</span>
+              <span class="tel-item__label">°C</span>
+            </div>
+
+            <div class="tel-item">
+              <span class="tel-item__label" data-i18n="telemetry.gpu">GPU</span>
+              <span class="tel-item__val" data-kpi="gpu-temp">--</span>
+              <span class="tel-item__label" data-kpi-unit="gpu-temp">°C</span>
+            </div>
+
+            <div class="tel-item">
+              <span class="tel-item__label" data-i18n="telemetry.fans">Quạt</span>
+              <span class="tel-item__val" data-kpi="fan-rpm">--</span>
+              <span class="tel-item__label">RPM</span>
+            </div>
+
+            <div class="tel-item">
+              <span class="tel-item__label" data-i18n="telemetry.power">Công suất</span>
+              <span class="tel-item__val" data-kpi="wall-power">--</span>
+              <span class="tel-item__label">W</span>
+            </div>
+
+            <div class="tel-item">
+              <span class="tel-item__label" data-i18n="telemetry.battery">Pin</span>
+              <span class="tel-item__val" data-kpi="battery">--</span>
+              <span class="tel-item__label">%</span>
+            </div>
+          </div>
+
+          <div class="kpi-actions">
+            <span class="badge badge--cool" id="header-gpu-badge">--</span>
+
+            <button
+              type="button"
+              class="btn-circle"
+              id="btn-sync"
+              aria-label="Đồng bộ trạng thái phần cứng"
+              title="Đồng bộ trạng thái phần cứng"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path
+                  d="M20 12a8 8 0 0 1-13.66 5.66M4 12a8 8 0 0 1 13.66-5.66"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                />
+                <path
+                  d="M17.5 3.5v3.8h-3.8M6.5 20.5v-3.8h3.8"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              class="btn-circle"
+              id="btn-alerts"
+              aria-label="Thông báo"
+              title="Thông báo"
+              aria-expanded="false"
+              aria-controls="alerts-popover"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path
+                  d="M18 8.5a6 6 0 1 0-12 0c0 6-2.5 7.5-2.5 7.5h17S18 14.5 18 8.5Z"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d="M10.2 19a2 2 0 0 0 3.6 0"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                />
+              </svg>
+              <span class="btn-circle__dot hidden" id="alerts-dot" aria-hidden="true"></span>
+            </button>
+
+            <button
+              type="button"
+              class="btn-circle"
+              id="btn-power-info"
+              aria-label="Chi tiết nguồn và pin"
+              title="Chi tiết nguồn và pin"
+              aria-expanded="false"
+              aria-controls="power-info-popover"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.8" />
+                <path
+                  d="M12 11v5M12 7.8h.01"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </button>
+
+            <div
+              id="alerts-popover"
+              class="popover hidden"
+              role="dialog"
+              aria-label="Thông báo hệ thống"
+              hidden
+            >
+              <div class="popover__header">
+                <span class="popover__title" data-i18n="telemetry.alerts">Thông báo</span>
+                <span class="badge badge-neutral" id="alerts-count">0</span>
+              </div>
+              <div class="popover__body" id="alerts-popover-body">
+                <p class="popover__empty" data-i18n="telemetry.noAlerts">Mọi thứ đang ổn định.</p>
+              </div>
+            </div>
+
+            <div
+              id="power-info-popover"
+              class="popover hidden"
+              role="dialog"
+              aria-label="Chi tiết nguồn và pin"
+              hidden
+            >
+              <div class="popover__header">
+                <span class="popover__title" data-i18n="telemetry.powerDetails">Chi tiết nguồn và pin</span>
+                <span class="badge badge-neutral" id="power-info-conn">--</span>
+              </div>
+              <div class="popover__body">
+                <div class="popover-kv">
+                  <span class="popover-kv__key" data-i18n="telemetry.powerSource">Nguồn điện</span>
+                  <span class="popover-kv__val" id="power-info-source">--</span>
+                </div>
+                <div class="popover-kv">
+                  <span class="popover-kv__key" data-i18n="hardware.refreshRate">Tần số quét</span>
+                  <span class="popover-kv__val tabular" id="power-info-hz">-- Hz</span>
+                </div>
+                <div class="popover-kv">
+                  <span class="popover-kv__key" data-i18n="telemetry.powerMode">Chế độ nguồn</span>
+                  <span class="popover-kv__val" id="power-info-mode">--</span>
+                </div>
+                <p class="popover__note" id="power-info-summary">--</p>
+              </div>
+            </div>
+          </div>
+        </header>
+
+        <div id="conn-banner" class="conn-banner hidden" role="alert" data-i18n="app.reconnecting">
+          Đang kết nối lại với dịch vụ điều khiển phần cứng. Các nút sẽ mở lại sau giây lát.
+        </div>
+
+        <div id="warning-bar" class="warning-bar hidden" role="status" aria-live="polite"></div>
+
+        <main class="tab-content">
+          <div class="content-wrap">
+            <section
+              id="view-dashboard"
+              class="view-pane"
+              role="tabpanel"
+              aria-labelledby="tab-dashboard"
+            ></section>
+            <section
+              id="view-tuning"
+              class="view-pane hidden"
+              role="tabpanel"
+              aria-labelledby="tab-tuning"
+              hidden
+            ></section>
+            <section
+              id="view-hardware"
+              class="view-pane hidden"
+              role="tabpanel"
+              aria-labelledby="tab-hardware"
+              hidden
+            ></section>
+            <section
+              id="view-automation"
+              class="view-pane hidden"
+              role="tabpanel"
+              aria-labelledby="tab-automation"
+              hidden
+            ></section>
+            <section
+              id="view-settings"
+              class="view-pane hidden"
+              role="tabpanel"
+              aria-labelledby="tab-settings"
+              hidden
+            ></section>
+            <section
+              id="view-debug"
+              class="view-pane hidden"
+              role="tabpanel"
+              aria-labelledby="tab-debug"
+              hidden
+            ></section>
+          </div>
+        </main>
       </div>
-
-      <div id="warning-bar" class="warning-bar hidden" role="status" aria-live="polite"></div>
-
-      <main class="tab-content">
-        <div class="content-wrap">
-          <section
-            id="view-dashboard"
-            class="view-pane"
-            role="tabpanel"
-            aria-labelledby="tab-dashboard"
-          ></section>
-          <section
-            id="view-tuning"
-            class="view-pane hidden"
-            role="tabpanel"
-            aria-labelledby="tab-tuning"
-            hidden
-          ></section>
-          <section
-            id="view-automation"
-            class="view-pane hidden"
-            role="tabpanel"
-            aria-labelledby="tab-automation"
-            hidden
-          ></section>
-          <section
-            id="view-debug"
-            class="view-pane hidden"
-            role="tabpanel"
-            aria-label="Hardware Simulator"
-            hidden
-          ></section>
-        </div>
-      </main>
-
-      <footer class="dock-footer">
-        <nav class="floating-dock" role="tablist" aria-label="Legion Ctl Sections">
-          <button
-            type="button"
-            class="dock-btn active"
-            id="tab-dashboard"
-            role="tab"
-            aria-selected="true"
-            aria-controls="view-dashboard"
-            aria-label="Overview"
-            title="Overview"
-            tabindex="0"
-            data-tab="dashboard"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <rect x="3.5" y="3.5" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.8" />
-              <rect x="13.5" y="3.5" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.8" />
-              <rect x="3.5" y="13.5" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.8" />
-              <rect x="13.5" y="13.5" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.8" />
-            </svg>
-            <span class="dock-btn__label">Overview</span>
-          </button>
-
-          <button
-            type="button"
-            class="dock-btn"
-            id="tab-tuning"
-            role="tab"
-            aria-selected="false"
-            aria-controls="view-tuning"
-            aria-label="Tuning"
-            title="Tuning"
-            tabindex="-1"
-            data-tab="tuning"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path
-                d="M4 17c3.5-8 6.5-8 8.5-3s4.5 2 7.5-7"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-              <circle cx="9.5" cy="11.5" r="2" fill="currentColor" />
-              <circle cx="16.5" cy="12.5" r="2" fill="currentColor" />
-            </svg>
-            <span class="dock-btn__label">Tuning</span>
-          </button>
-
-          <button
-            type="button"
-            class="dock-btn"
-            id="tab-automation"
-            role="tab"
-            aria-selected="false"
-            aria-controls="view-automation"
-            aria-label="Automation"
-            title="Automation"
-            tabindex="-1"
-            data-tab="automation"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path
-                d="M4 7h9M17 7h3M4 17h3M11 17h9"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linecap="round"
-              />
-              <circle cx="15" cy="7" r="2.2" stroke="currentColor" stroke-width="1.8" />
-              <circle cx="9" cy="17" r="2.2" stroke="currentColor" stroke-width="1.8" />
-            </svg>
-            <span class="dock-btn__label">Automation</span>
-          </button>
-        </nav>
-      </footer>
     </div>
+
+    <!-- Close Confirmation Modal (Shown when Close Action == Ask) -->
+    <div id="close-confirm-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="close-modal-title" hidden>
+      <div class="modal-card">
+        <h2 class="modal-card__title" id="close-modal-title" data-i18n="modal.closeTitle">Thu nhỏ xuống khay hệ thống?</h2>
+        <p class="modal-card__body" id="close-modal-body" data-i18n="modal.closeBody">
+          Giữ ứng dụng chạy nền giúp tự động đổi cấu hình khi cắm/rút sạc và mở lại nhanh chỉ với 1 lần click trái vào biểu tượng khay.
+        </p>
+        <label class="check-row">
+          <input type="checkbox" id="close-modal-remember" />
+          <span id="close-modal-remember-label" data-i18n="modal.rememberChoice">Ghi nhớ lựa chọn này cho những lần sau</span>
+        </label>
+        <div class="modal-card__actions">
+          <button type="button" class="btn" id="close-modal-cancel" data-i18n="modal.cancel">Quay lại</button>
+          <button type="button" class="btn btn--danger" id="close-modal-quit" data-i18n="modal.quit">Thoát hẳn</button>
+          <button type="button" class="btn btn--primary" id="close-modal-minimize" data-i18n="modal.minimize">Thu nhỏ xuống khay</button>
+        </div>
+      </div>
+    </div>
+
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

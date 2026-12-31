@@ -5,10 +5,13 @@
 //! and stateful policy/automation runtime.
 
 pub mod config_store;
+pub mod gpu_manager;
+pub mod hardware_probe;
 pub mod ipc_server;
 pub mod linux_backend;
 #[cfg(target_os = "linux")]
 pub mod linux_events;
 #[cfg(any(feature = "mock", target_os = "windows"))]
 pub mod mock_backend;
+pub mod power_optimizer;
 pub mod runtime;

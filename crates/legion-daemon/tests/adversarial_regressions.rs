@@ -467,7 +467,7 @@ async fn ipc_malformed_json_omitted_null_params_unknown_method_and_partial_clien
     partial.flush().await.expect("flush partial");
 
     let still_ok: HelloInfo = client.call("hello", serde_json::Value::Null).await;
-    assert_eq!(still_ok.protocol_version, 1);
+    assert_eq!(still_ok.protocol_version, legion_core::PROTOCOL_VERSION);
 
     drop(partial);
     drop(client);

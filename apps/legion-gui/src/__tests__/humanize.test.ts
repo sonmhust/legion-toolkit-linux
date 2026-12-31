@@ -9,14 +9,18 @@ import {
   formatClockTime,
   formatDrainRange,
   formatDurationMins,
+  humanAspmPolicy,
   humanAutomationActionKind,
   humanAutomationTrigger,
+  humanCpuEppPolicy,
   humanDgpuState,
+  humanFeatureAvailability,
   humanGpuMode,
   humanKeyboardLight,
   humanPowerMode,
   humanPowerSource,
   humanPresetName,
+  humanRuntimeGpuMode,
   humanThermalGuard,
   humanThermalTone,
   humanToggle,
@@ -124,6 +128,25 @@ describe("humanize helpers", () => {
     assert.equal(humanPresetName(null), "Manual Setup");
     assert.equal(humanKeyboardLight("Low"), "Dim");
     assert.equal(humanGpuMode("HybridIgpuOnly"), "iGPU Only");
+    assert.equal(humanRuntimeGpuMode("IntegratedOnly").label, "iGPU Only (0W Locked)");
+    assert.equal(humanRuntimeGpuMode("Hybrid").short, "Hybrid (Per-App)");
+    assert.equal(humanRuntimeGpuMode("DedicatedOffload").short, "dGPU Active");
+    assert.equal(humanCpuEppPolicy("BalancePerformance"), "Balance Performance");
+    assert.equal(humanCpuEppPolicy("Power"), "Power Saver");
+    assert.equal(humanAspmPolicy("Powersupersave"), "Powersupersave");
+    assert.deepEqual(humanFeatureAvailability(undefined), {
+      supported: true,
+      label: "Supported",
+      reason: "",
+    });
+    assert.deepEqual(
+      humanFeatureAvailability({ supported: false, reason: "Missing ACPI interface" }),
+      {
+        supported: false,
+        label: "Unavailable on this hardware",
+        reason: "Missing ACPI interface",
+      }
+    );
     assert.deepEqual(humanDgpuState("Suspended"), { label: "Sleeping", tone: "cool" });
     assert.deepEqual(humanDgpuState("Active"), { label: "Active", tone: "warm" });
   });
@@ -147,6 +170,11 @@ describe("humanize helpers", () => {
 
     assert.equal(humanAutomationActionKind("DeactivateGpu").kind, "DeactivateGpu");
     assert.equal(humanAutomationActionKind("TurnOffDisplay").kind, "TurnOffDisplay");
+    assert.equal(humanAutomationActionKind("ApplyPowerOptimizer").kind, "ApplyPowerOptimizer");
+    assert.equal(
+      humanAutomationActionKind({ SetRuntimeGpuMode: { mode: "IntegratedOnly" } }).kind,
+      "SetRuntimeGpuMode"
+    );
     assert.equal(
       humanAutomationActionKind({ DisplayRefreshRate: { hz: 60 } }).kind,
       "DisplayRefreshRate"

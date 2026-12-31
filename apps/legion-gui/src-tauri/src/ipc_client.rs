@@ -7,7 +7,7 @@ use std::time::Duration;
 #[cfg(not(unix))]
 use legion_core::DEFAULT_TCP_ADDR;
 #[cfg(unix)]
-use legion_core::DEFAULT_UNIX_SOCKET;
+use legion_core::{DEFAULT_UNIX_SOCKET, LEGACY_UNIX_SOCKET};
 use legion_core::{
     AppConfig, AutomationAction, Capabilities, DeviceState, DgpuStatus, HelloInfo, IpcEvent,
     IpcRequest, IpcResponse, PowerSource, QuickAction,
@@ -38,26 +38,46 @@ struct ConnectionStatus {
 }
 
 pub fn resolve_socket_endpoint(cli_override: Option<&str>) -> String {
-    let env_val = std::env::var("LEGION_CTL_SOCKET").ok();
-    resolve_socket_endpoint_with_env(cli_override, env_val.as_deref())
+    let toolkit_env = std::env::var("LEGION_TOOLKIT_SOCKET").ok();
+    let legacy_env = std::env::var("LEGION_CTL_SOCKET").ok();
+    #[cfg(unix)]
+    let primary_exists = std::path::Path::new(DEFAULT_UNIX_SOCKET).exists();
+    #[cfg(not(unix))]
+    let primary_exists = false;
+    resolve_socket_endpoint_with_env(
+        cli_override,
+        toolkit_env.as_deref(),
+        legacy_env.as_deref(),
+        primary_exists,
+    )
 }
 
 pub(crate) fn resolve_socket_endpoint_with_env(
     cli_override: Option<&str>,
-    env_val: Option<&str>,
+    toolkit_env: Option<&str>,
+    legacy_env: Option<&str>,
+    primary_exists: bool,
 ) -> String {
     if let Some(path) = cli_override.map(str::trim).filter(|s| !s.is_empty()) {
         return path.to_string();
     }
-    if let Some(path) = env_val.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(path) = toolkit_env.map(str::trim).filter(|s| !s.is_empty()) {
+        return path.to_string();
+    }
+    if let Some(path) = legacy_env.map(str::trim).filter(|s| !s.is_empty()) {
         return path.to_string();
     }
     #[cfg(unix)]
     {
-        DEFAULT_UNIX_SOCKET.to_string()
+        if primary_exists || !std::path::Path::new(LEGACY_UNIX_SOCKET).exists() {
+            DEFAULT_UNIX_SOCKET.to_string()
+        } else {
+            LEGACY_UNIX_SOCKET.to_string()
+        }
     }
     #[cfg(not(unix))]
     {
+        let _ = primary_exists;
         DEFAULT_TCP_ADDR.to_string()
     }
 }
@@ -615,6 +635,34 @@ impl IpcClient {
                 }
                 emit_if_main_open(app, "dgpu_status", status);
             }
+            IpcEvent::RuntimeGpuModeChanged {
+                mode,
+                vfs_locked,
+                active_leases,
+            } => {
+                emit_if_main_open(
+                    app,
+                    "runtime_gpu_mode_changed",
+                    serde_json::json!({
+                        "mode": mode,
+                        "vfs_locked": vfs_locked,
+                        "active_leases": active_leases,
+                    }),
+                );
+            }
+            IpcEvent::BuildBoostChanged {
+                active,
+                expires_at_ms,
+            } => {
+                emit_if_main_open(
+                    app,
+                    "build_boost_changed",
+                    serde_json::json!({
+                        "active": active,
+                        "expires_at_ms": expires_at_ms,
+                    }),
+                );
+            }
             IpcEvent::NotifyRequested { title, body } => {
                 send_desktop_notification(title, body);
             }
@@ -738,7 +786,7 @@ fn send_desktop_notification(title: String, body: String) {
             .name("legion-notify".to_string())
             .spawn(move || {
                 match Command::new("notify-send")
-                    .arg("--app-name=Legion Ctl")
+                    .arg("--app-name=LegionLinuxToolkit")
                     .arg("--")
                     .arg(&title)
                     .arg(&body)
@@ -808,7 +856,7 @@ fn spawn_unprivileged_user_command(command: String, args: Vec<String>) {
         });
 }
 
-fn is_running_as_root() -> bool {
+pub(crate) fn is_running_as_root() -> bool {
     #[cfg(target_os = "linux")]
     {
         std::fs::read_to_string("/proc/self/status")
@@ -906,20 +954,30 @@ mod tests {
     }
 
     #[test]
-    fn socket_endpoint_precedence_cli_then_env_then_default() {
+    fn socket_endpoint_precedence_cli_then_toolkit_env_then_legacy_env_then_default() {
         assert_eq!(
-            resolve_socket_endpoint_with_env(Some("/tmp/cli.sock"), Some("/tmp/env.sock")),
+            resolve_socket_endpoint_with_env(
+                Some("/tmp/cli.sock"),
+                Some("/tmp/toolkit.sock"),
+                Some("/tmp/legacy.sock"),
+                true
+            ),
             "/tmp/cli.sock"
         );
         assert_eq!(
-            resolve_socket_endpoint_with_env(Some("  "), Some("/tmp/env.sock")),
-            "/tmp/env.sock"
+            resolve_socket_endpoint_with_env(
+                Some("  "),
+                Some("/tmp/toolkit.sock"),
+                Some("/tmp/legacy.sock"),
+                true
+            ),
+            "/tmp/toolkit.sock"
         );
         assert_eq!(
-            resolve_socket_endpoint_with_env(None, Some("/tmp/env.sock")),
-            "/tmp/env.sock"
+            resolve_socket_endpoint_with_env(None, Some(" "), Some("/tmp/legacy.sock"), true),
+            "/tmp/legacy.sock"
         );
-        let fallback = resolve_socket_endpoint_with_env(None, None);
+        let fallback = resolve_socket_endpoint_with_env(None, None, None, true);
         #[cfg(unix)]
         assert_eq!(fallback, legion_core::DEFAULT_UNIX_SOCKET);
         #[cfg(not(unix))]

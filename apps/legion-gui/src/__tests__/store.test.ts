@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
-import type { DeviceState, DgpuStatus, Telemetry } from "../bindings";
+import type { DeviceState, DgpuStatus, HardwareProfile, Telemetry } from "../bindings";
 import { MAX_TELEMETRY_HISTORY, store, toTelemetrySample } from "../store.ts";
 
 function sampleTelemetry(cpuTemp: number, cpuW: number | null, gpuW: number | null): Telemetry {
@@ -50,6 +50,7 @@ describe("store", () => {
       warnings: [],
       eventLog: [],
       telemetryHistory: [],
+      buildBoostExpiresAtMs: null,
     });
   });
 
@@ -112,6 +113,30 @@ describe("store", () => {
 
     store.patchDeviceState((cur) => ({ ...cur, target_refresh_hz: 60 }));
     assert.equal(store.getState().deviceState?.target_refresh_hz, 60);
+  });
+
+  it("updates runtime GPU mode, build boost, and hardware profile", () => {
+    const ds = {
+      telemetry: sampleTelemetry(50, 20, 0),
+      runtime_gpu_mode: "Hybrid",
+      gpu_vfs_locked: false,
+      active_gpu_leases: [],
+      build_boost_active: false,
+      hardware_profile: null,
+    } as unknown as DeviceState;
+    store.setState({ deviceState: ds });
+
+    store.updateRuntimeGpuMode("IntegratedOnly", true, []);
+    assert.equal(store.getState().deviceState?.runtime_gpu_mode, "IntegratedOnly");
+    assert.equal(store.getState().deviceState?.gpu_vfs_locked, true);
+
+    store.updateBuildBoost(true, 1700000900000);
+    assert.equal(store.getState().deviceState?.build_boost_active, true);
+    assert.equal(store.getState().buildBoostExpiresAtMs, 1700000900000);
+
+    const profile = { product_name: "82RF", bios_version: "J2CN61WW" } as unknown as HardwareProfile;
+    store.updateHardwareProfile(profile);
+    assert.equal(store.getState().deviceState?.hardware_profile?.product_name, "82RF");
   });
 
   it("manages warnings and caps event log length", () => {

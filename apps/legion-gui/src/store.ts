@@ -1,7 +1,16 @@
 import type { DisplaySettings } from "./api";
-import type { AppConfig, Capabilities, DeviceState, DgpuStatus, Telemetry } from "./bindings";
+import type {
+  AppConfig,
+  Capabilities,
+  DeviceState,
+  DgpuStatus,
+  GpuLeaseInfo,
+  HardwareProfile,
+  RuntimeGpuMode,
+  Telemetry,
+} from "./bindings";
 
-export type TabId = "dashboard" | "tuning" | "automation" | "debug";
+export type TabId = "dashboard" | "tuning" | "hardware" | "automation" | "settings" | "debug";
 
 export interface TelemetrySample {
   cpuTemp: number;
@@ -29,9 +38,12 @@ export interface StoreState {
   deviceState: DeviceState | null;
   config: AppConfig | null;
   activeTab: TabId;
+  autostartEnabled: boolean;
+  closeModalOpen: boolean;
   warnings: WarningItem[];
   eventLog: EventLogEntry[];
   telemetryHistory: TelemetrySample[];
+  buildBoostExpiresAtMs: number | null;
 }
 
 export type StoreListener = (state: StoreState, prev: StoreState) => void;
@@ -63,9 +75,12 @@ class Store {
     deviceState: null,
     config: null,
     activeTab: "dashboard",
+    autostartEnabled: true,
+    closeModalOpen: false,
     warnings: [],
     eventLog: [],
     telemetryHistory: [],
+    buildBoostExpiresAtMs: null,
   };
 
   private listeners = new Set<StoreListener>();
@@ -110,6 +125,39 @@ class Store {
     });
   }
 
+  updateRuntimeGpuMode(
+    mode: RuntimeGpuMode,
+    vfsLocked: boolean,
+    activeLeases: GpuLeaseInfo[]
+  ): void {
+    const current = this.state.deviceState;
+    if (!current) return;
+    this.setState({
+      deviceState: {
+        ...current,
+        runtime_gpu_mode: mode,
+        gpu_vfs_locked: vfsLocked,
+        active_gpu_leases: activeLeases,
+      },
+    });
+  }
+
+  updateBuildBoost(active: boolean, expiresAtMs: number | null): void {
+    const current = this.state.deviceState;
+    this.setState({
+      buildBoostExpiresAtMs: active ? expiresAtMs : null,
+      deviceState: current ? { ...current, build_boost_active: active } : current,
+    });
+  }
+
+  updateHardwareProfile(profile: HardwareProfile): void {
+    const current = this.state.deviceState;
+    if (!current) return;
+    this.setState({
+      deviceState: { ...current, hardware_profile: profile },
+    });
+  }
+
   patchDeviceState(mutator: (ds: DeviceState) => DeviceState): void {
     const current = this.state.deviceState;
     if (!current) return;
@@ -141,20 +189,20 @@ class Store {
   }
 
   clearWarningsByCode(code: string): void {
-    const warnings = this.state.warnings.filter((w) => w.code !== code);
-    if (warnings.length !== this.state.warnings.length) {
-      this.setState({ warnings });
+    const next = this.state.warnings.filter((w) => w.code !== code);
+    if (next.length !== this.state.warnings.length) {
+      this.setState({ warnings: next });
     }
   }
 
   pushEventLog(kind: string, detail: string): void {
-    const now = new Date();
-    const time = now.toTimeString().slice(0, 8);
-    const next = [...this.state.eventLog, { time, kind, detail }];
-    if (next.length > MAX_EVENT_LOG) {
-      next.splice(0, next.length - MAX_EVENT_LOG);
-    }
-    this.setState({ eventLog: next });
+    const d = new Date();
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    const ss = String(d.getSeconds()).padStart(2, "0");
+    const entry: EventLogEntry = { time: `${hh}:${mm}:${ss}`, kind, detail };
+    const eventLog = [...this.state.eventLog, entry].slice(-MAX_EVENT_LOG);
+    this.setState({ eventLog });
   }
 }
 

@@ -5,6 +5,7 @@ use std::time::Duration;
 use legion_core::{IpcRequest, IpcResponse};
 use serde::de::DeserializeOwned;
 
+pub const ENV_TOOLKIT_SOCKET_VAR: &str = "LEGION_TOOLKIT_SOCKET";
 pub const ENV_SOCKET_VAR: &str = "LEGION_CTL_SOCKET";
 pub const IPC_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -58,24 +59,73 @@ pub fn default_socket_target() -> &'static str {
     }
 }
 
+pub fn legacy_socket_target() -> &'static str {
+    #[cfg(unix)]
+    {
+        legion_core::LEGACY_UNIX_SOCKET
+    }
+    #[cfg(not(unix))]
+    {
+        legion_core::DEFAULT_TCP_ADDR
+    }
+}
+
 /// Resolve the IPC endpoint with strict precedence:
-/// `--socket` > `LEGION_CTL_SOCKET` > platform default.
-pub fn resolve_socket_target_with_env(
+/// `--socket` -> `LEGION_TOOLKIT_SOCKET` -> `LEGION_CTL_SOCKET`
+/// -> `DEFAULT_UNIX_SOCKET` (if exists) -> `LEGACY_UNIX_SOCKET` (if exists)
+/// -> `DEFAULT_UNIX_SOCKET`.
+pub fn resolve_socket_target_full(
     cli_socket: Option<&str>,
-    env_socket: Option<&str>,
+    toolkit_env: Option<&str>,
+    legacy_env: Option<&str>,
+    default_path: &str,
+    legacy_path: &str,
+    path_exists: impl Fn(&str) -> bool,
 ) -> String {
     if let Some(val) = cli_socket.map(str::trim).filter(|s| !s.is_empty()) {
         return val.to_string();
     }
-    if let Some(val) = env_socket.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(val) = toolkit_env.map(str::trim).filter(|s| !s.is_empty()) {
         return val.to_string();
     }
-    default_socket_target().to_string()
+    if let Some(val) = legacy_env.map(str::trim).filter(|s| !s.is_empty()) {
+        return val.to_string();
+    }
+    if path_exists(default_path) {
+        return default_path.to_string();
+    }
+    if path_exists(legacy_path) {
+        return legacy_path.to_string();
+    }
+    default_path.to_string()
+}
+
+#[cfg(test)]
+pub fn resolve_socket_target_with_env(
+    cli_socket: Option<&str>,
+    env_socket: Option<&str>,
+) -> String {
+    resolve_socket_target_full(
+        cli_socket,
+        None,
+        env_socket,
+        default_socket_target(),
+        legacy_socket_target(),
+        |_| false,
+    )
 }
 
 pub fn resolve_socket_target(cli_socket: Option<&str>) -> String {
-    let env_val = std::env::var(ENV_SOCKET_VAR).ok();
-    resolve_socket_target_with_env(cli_socket, env_val.as_deref())
+    let toolkit_env = std::env::var(ENV_TOOLKIT_SOCKET_VAR).ok();
+    let legacy_env = std::env::var(ENV_SOCKET_VAR).ok();
+    resolve_socket_target_full(
+        cli_socket,
+        toolkit_env.as_deref(),
+        legacy_env.as_deref(),
+        default_socket_target(),
+        legacy_socket_target(),
+        |p| std::path::Path::new(p).exists(),
+    )
 }
 
 /// Serialize a single JSON-lines IPC request terminated by `\n`.
@@ -286,6 +336,62 @@ mod tests {
         assert_eq!(
             resolve_socket_target_with_env(None, None),
             default_socket_target()
+        );
+    }
+
+    #[test]
+    fn socket_path_full_precedence_and_legacy_fallback() {
+        let def = "/run/legion-linux-toolkit/daemon.sock";
+        let leg = "/run/legion-ctl/daemon.sock";
+
+        // CLI beats both envs and filesystem checks
+        assert_eq!(
+            resolve_socket_target_full(
+                Some("/cli.sock"),
+                Some("/toolkit.sock"),
+                Some("/legacy.sock"),
+                def,
+                leg,
+                |_| true,
+            ),
+            "/cli.sock"
+        );
+
+        // LEGION_TOOLKIT_SOCKET beats LEGION_CTL_SOCKET
+        assert_eq!(
+            resolve_socket_target_full(
+                Some("  "),
+                Some("/toolkit.sock"),
+                Some("/legacy.sock"),
+                def,
+                leg,
+                |_| true,
+            ),
+            "/toolkit.sock"
+        );
+
+        // LEGION_CTL_SOCKET beats filesystem fallback
+        assert_eq!(
+            resolve_socket_target_full(None, Some(""), Some("/legacy.sock"), def, leg, |_| true),
+            "/legacy.sock"
+        );
+
+        // DEFAULT_UNIX_SOCKET wins when both exist
+        assert_eq!(
+            resolve_socket_target_full(None, None, None, def, leg, |p| p == def || p == leg),
+            def
+        );
+
+        // LEGACY_UNIX_SOCKET used when only legacy exists
+        assert_eq!(
+            resolve_socket_target_full(None, None, None, def, leg, |p| p == leg),
+            leg
+        );
+
+        // DEFAULT_UNIX_SOCKET returned when neither exists
+        assert_eq!(
+            resolve_socket_target_full(None, None, None, def, leg, |_| false),
+            def
         );
     }
 

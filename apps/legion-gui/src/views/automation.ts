@@ -11,9 +11,10 @@ import type {
   PowerMode,
   PresetId,
   QuickAction,
+  RuntimeGpuMode,
   Toggle,
 } from "../bindings";
-import { el, mountStaticHtml, noteCallout, svgEl, type DomAttrs } from "../dom.ts";
+import { applyFeatureAvailability, el, mountStaticHtml, noteCallout, svgEl, type DomAttrs } from "../dom.ts";
 import {
   ALL_TOGGLES,
   applyCommandOutcome,
@@ -23,6 +24,7 @@ import {
   humanGpuMode,
   humanKeyboardLight,
   humanPresetName,
+  humanRuntimeGpuMode,
   humanToggle,
   humanTriggerKindLabel,
   humanWarningMessage,
@@ -123,7 +125,9 @@ const ALL_ACTION_KINDS: Array<{ kind: AutomationActionKind; label: string }> = [
   { kind: "DisplayResolution", label: "Display Resolution" },
   { kind: "DisplayScale", label: "Display Scale" },
   { kind: "DisplayRefreshRate", label: "Refresh Rate" },
-  { kind: "GpuMode", label: "Graphics Mode" },
+  { kind: "SetRuntimeGpuMode", label: "Runtime GPU Mode (No Restart)" },
+  { kind: "ApplyPowerOptimizer", label: "Apply Power Optimizer" },
+  { kind: "GpuMode", label: "Graphics Mode (Reboot)" },
   { kind: "KeyboardLight", label: "Keyboard Light" },
   { kind: "Delay", label: "Wait / Delay (ms)" },
   { kind: "DeactivateGpu", label: "Kill / Sleep dGPU" },
@@ -168,7 +172,13 @@ function cloneTrigger(trigger: AutomationTrigger): AutomationTrigger {
 }
 
 function cloneAction(action: AutomationAction): AutomationAction {
-  if (action === "DeactivateGpu" || action === "TurnOffDisplay") return action;
+  if (
+    action === "DeactivateGpu" ||
+    action === "TurnOffDisplay" ||
+    action === "ApplyPowerOptimizer"
+  ) {
+    return action;
+  }
   if ("PowerMode" in action) return { PowerMode: { ...action.PowerMode } };
   if ("ApplyPreset" in action) return { ApplyPreset: { ...action.ApplyPreset } };
   if ("SetToggle" in action) return { SetToggle: { ...action.SetToggle } };
@@ -177,6 +187,7 @@ function cloneAction(action: AutomationAction): AutomationAction {
   if ("DisplayScale" in action) return { DisplayScale: { ...action.DisplayScale } };
   if ("DisplayRefreshRate" in action) return { DisplayRefreshRate: { ...action.DisplayRefreshRate } };
   if ("GpuMode" in action) return { GpuMode: { ...action.GpuMode } };
+  if ("SetRuntimeGpuMode" in action) return { SetRuntimeGpuMode: { ...action.SetRuntimeGpuMode } };
   if ("KeyboardLight" in action) return { KeyboardLight: { ...action.KeyboardLight } };
   if ("Delay" in action) return { Delay: { ...action.Delay } };
   if ("Notify" in action) return { Notify: { ...action.Notify } };
@@ -184,6 +195,84 @@ function cloneAction(action: AutomationAction): AutomationAction {
     return { RunCommand: { command: action.RunCommand.command, args: [...action.RunCommand.args] } };
   }
   return { AudioMute: { ...action.AudioMute } };
+}
+
+/**
+ * Returns the sequenced delay-padded AC and Battery rules matching
+ * `crates/legion-core/src/config.rs` defaults (300ms / 400ms / 800ms / 300ms).
+ */
+export function buildRecommendedAutomationRules(): AutomationRule[] {
+  return [
+    {
+      id: "ac_connected",
+      trigger: "AcConnected",
+      enabled: true,
+      run_on_startup: true,
+      actions: [
+        { PowerMode: { mode: "Balanced" } },
+        { Delay: { ms: 300 } },
+        "ApplyPowerOptimizer",
+        { Delay: { ms: 300 } },
+        { DisplayResolution: { width: 2560, height: 1600 } },
+        { Delay: { ms: 800 } },
+        { DisplayRefreshRate: { hz: 165 } },
+        { Delay: { ms: 300 } },
+        { DisplayScale: { percent: 100 } },
+        { DisplayBrightness: { percent: 80 } },
+        { SetRuntimeGpuMode: { mode: "Hybrid" } },
+      ],
+    },
+    {
+      id: "battery_disconnected",
+      trigger: "BatteryDisconnected",
+      enabled: true,
+      run_on_startup: true,
+      actions: [
+        { SetRuntimeGpuMode: { mode: "IntegratedOnly" } },
+        { Delay: { ms: 400 } },
+        { ApplyPreset: { preset_id: "BatterySaver" } },
+        { Delay: { ms: 300 } },
+        "ApplyPowerOptimizer",
+        { Delay: { ms: 300 } },
+        { DisplayResolution: { width: 1680, height: 1050 } },
+        { Delay: { ms: 800 } },
+        { DisplayRefreshRate: { hz: 60 } },
+        { Delay: { ms: 300 } },
+        { DisplayScale: { percent: 100 } },
+        { DisplayBrightness: { percent: 50 } },
+        { KeyboardLight: { level: "Off" } },
+        { SetToggle: { toggle: "UsbAlwaysOn", enabled: false } },
+        { SetToggle: { toggle: "LidLogoLight", enabled: false } },
+      ],
+    },
+  ];
+}
+
+function toggleFeatureKey(toggle: Toggle): string {
+  switch (toggle) {
+    case "Conservation":
+      return "conservation";
+    case "RapidCharge":
+      return "rapid_charge";
+    case "OverDrive":
+      return "overdrive";
+    case "FanFullSpeed":
+      return "fan_full_speed";
+    case "WinKeyLock":
+      return "win_key_lock";
+    case "TouchpadLock":
+      return "touchpad_lock";
+    case "CameraPower":
+      return "camera_power";
+    case "LidLogoLight":
+      return "lid_logo_light";
+    case "FnLock":
+      return "fn_lock";
+    case "UsbAlwaysOn":
+      return "usb_always_on";
+    case "MiniFanCurve":
+      return "mini_fan_curve";
+  }
 }
 
 function cloneRule(rule: AutomationRule): AutomationRule {
@@ -260,12 +349,16 @@ const DEFAULT_ACTION_FACTORIES: Record<
   DisplayScale: (_caps, onAc) => ({ DisplayScale: { percent: onAc ? 150 : 125 } }),
   DisplayRefreshRate: (_caps, onAc) => ({ DisplayRefreshRate: { hz: onAc ? 165 : 60 } }),
   GpuMode: (_caps, onAc) => ({ GpuMode: { mode: onAc ? "Hybrid" : "HybridIgpuOnly" } }),
+  SetRuntimeGpuMode: (_caps, onAc) => ({
+    SetRuntimeGpuMode: { mode: onAc ? "Hybrid" : "IntegratedOnly" },
+  }),
+  ApplyPowerOptimizer: () => "ApplyPowerOptimizer",
   KeyboardLight: (_caps, onAc) => ({ KeyboardLight: { level: onAc ? "Low" : "Off" } }),
   Delay: () => ({ Delay: { ms: 500 } }),
   DeactivateGpu: () => "DeactivateGpu",
-  Notify: () => ({ Notify: { title: "Legion Ctl", body: "Automation step completed" } }),
+  Notify: () => ({ Notify: { title: "LegionLinuxToolkit", body: "Automation step completed" } }),
   RunCommand: () => ({
-    RunCommand: { command: "/usr/bin/notify-send", args: ["Legion Ctl"] },
+    RunCommand: { command: "/usr/bin/notify-send", args: ["LegionLinuxToolkit"] },
   }),
   TurnOffDisplay: () => "TurnOffDisplay",
   AudioMute: () => ({ AudioMute: { muted: true } }),
@@ -469,6 +562,7 @@ const AUTOMATION_LAYOUT_HTML = `
           <div class="row-actions">
             <button type="button" class="btn btn-charcoal" data-action="save-config">Save Settings</button>
             <button type="button" class="btn btn-pill" data-action="add-rule">+ Add Rule</button>
+            <button type="button" class="btn btn-pill" data-action="restore-recommended">Restore Recommended Sequence</button>
             <button type="button" class="btn btn-pill" data-action="reload-config">Reset</button>
           </div>
         </div>
@@ -589,6 +683,9 @@ const ACTION_VALUE_MUTATORS: Record<string, ActionValueMutator> = {
     next: { DisplayRefreshRate: { hz: Math.max(1, Math.min(500, Math.round(Number(inp.value) || 165))) } },
   }),
   GpuMode: (inp) => ({ next: { GpuMode: { mode: inp.value as GpuWorkingMode } } }),
+  SetRuntimeGpuMode: (inp) => ({
+    next: { SetRuntimeGpuMode: { mode: inp.value as RuntimeGpuMode } },
+  }),
   KeyboardLight: (inp) => ({ next: { KeyboardLight: { level: inp.value as KeyboardBacklight } } }),
   Delay: (inp) => {
     const ms = Math.max(0, Math.min(30000, Math.round(Number(inp.value) || 0)));
@@ -598,7 +695,7 @@ const ACTION_VALUE_MUTATORS: Record<string, ActionValueMutator> = {
   NotifyTitle: (inp, cur) => ({
     next: {
       Notify: {
-        title: inp.value.trim() || "Legion Ctl",
+        title: inp.value.trim() || "LegionLinuxToolkit",
         body: typeof cur === "object" && "Notify" in cur ? cur.Notify.body : "",
       },
     },
@@ -606,7 +703,7 @@ const ACTION_VALUE_MUTATORS: Record<string, ActionValueMutator> = {
   NotifyBody: (inp, cur) => ({
     next: {
       Notify: {
-        title: typeof cur === "object" && "Notify" in cur ? cur.Notify.title : "Legion Ctl",
+        title: typeof cur === "object" && "Notify" in cur ? cur.Notify.title : "LegionLinuxToolkit",
         body: inp.value,
       },
     },
@@ -795,6 +892,28 @@ const ACTION_CONTROL_BUILDERS: Record<AutomationActionKind, ActionControlBuilder
       ),
     ];
   },
+  SetRuntimeGpuMode: (base, stepNum, action) => {
+    const mode =
+      typeof action === "object" && "SetRuntimeGpuMode" in action
+        ? action.SetRuntimeGpuMode.mode
+        : "Hybrid";
+    const modes: RuntimeGpuMode[] = ["IntegratedOnly", "Hybrid", "DedicatedOffload"];
+    return [
+      buildSelectControl(
+        base,
+        "SetRuntimeGpuMode",
+        `Step ${stepNum} Runtime GPU Mode`,
+        modes.map((m) => ({
+          value: m,
+          label: humanRuntimeGpuMode(m).label,
+          selected: mode === m,
+        }))
+      ),
+    ];
+  },
+  ApplyPowerOptimizer: () => [
+    el("span", { class: "badge badge--neutral" }, "Applies active AC/Battery TLP profile"),
+  ],
   KeyboardLight: (base, stepNum, action) => {
     const level =
       typeof action === "object" && "KeyboardLight" in action ? action.KeyboardLight.level : "Low";
@@ -832,7 +951,7 @@ const ACTION_CONTROL_BUILDERS: Record<AutomationActionKind, ActionControlBuilder
     const notify =
       typeof action === "object" && "Notify" in action
         ? action.Notify
-        : { title: "Legion Ctl", body: "" };
+        : { title: "LegionLinuxToolkit", body: "" };
     return [
       el(
         "div",
@@ -1058,6 +1177,9 @@ export class AutomationView {
       .querySelector<HTMLButtonElement>('[data-action="add-rule"]')
       ?.addEventListener("click", () => this.addRule());
     root
+      .querySelector<HTMLButtonElement>('[data-action="restore-recommended"]')
+      ?.addEventListener("click", () => this.restoreRecommendedSequence());
+    root
       .querySelector<HTMLButtonElement>('[data-action="add-quick-action"]')
       ?.addEventListener("click", () => this.addQuickAction());
   }
@@ -1149,6 +1271,20 @@ export class AutomationView {
     if (reloadBtn) reloadBtn.disabled = !state.connected;
 
     this.syncDirtyIndicator(state);
+  }
+
+  private restoreRecommendedSequence(): void {
+    if (!this.configDraft) return;
+    const recommended = buildRecommendedAutomationRules();
+    const others = this.configDraft.automation.rules.filter(
+      (r) => r.id !== "ac_connected" && r.id !== "battery_disconnected"
+    );
+    this.configDraft.automation.rules = [...recommended, ...others];
+    this.ruleOutcomes.delete("ac_connected");
+    this.ruleOutcomes.delete("battery_disconnected");
+    this.renderRuleCards();
+    this.syncDirtyIndicator();
+    showToast("Restored recommended AC & Battery sequences — click Save Settings to apply");
   }
 
   private addRule(): void {
@@ -1872,19 +2008,25 @@ export class AutomationView {
     const caps = state.capabilities;
     const connected = state.connected;
 
-    const supportedToggles = HARDWARE_CARD_TOGGLES.filter((t) =>
-      caps ? isToggleSupported(t, caps) : t === "FnLock" || t === "UsbAlwaysOn"
-    );
+    const hwProfile = state.deviceState?.hardware_profile ?? null;
+    const supportedToggles = HARDWARE_CARD_TOGGLES.filter((t) => {
+      if (hwProfile?.features?.[toggleFeatureKey(t)]?.supported === false) {
+        return true;
+      }
+      return caps ? isToggleSupported(t, caps) : t === "FnLock" || t === "UsbAlwaysOn";
+    });
 
     const hwRows = supportedToggles.map((toggle) => {
       const info = humanToggle(toggle);
       const on = toggleStateFromDevice(state, toggle);
       const id = `hw-toggle-${toggle.toLowerCase()}`;
-      return buildSettingSwitchRow(id, info.label, info.description, {
+      const row = buildSettingSwitchRow(id, info.label, info.description, {
         "data-hw-toggle": toggle,
         checked: on,
         disabled: !connected,
       });
+      applyFeatureAvailability(row, hwProfile, toggleFeatureKey(toggle));
+      return row;
     });
 
     const n = cfg.notifications;

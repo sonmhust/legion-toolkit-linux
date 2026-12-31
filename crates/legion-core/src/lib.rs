@@ -11,24 +11,33 @@ pub mod presets;
 
 pub use backend::{BackendError, Capabilities, HardwareBackend};
 pub use config::{
-    AppConfig, AutomationAction, AutomationConfig, AutomationRule, AutomationTrigger,
-    NotificationConfig, QuickAction, ThermalGuardConfig,
+    AppConfig, AspmPolicy, AutomationAction, AutomationConfig, AutomationRule, AutomationTrigger,
+    CloseAction, CpuEppPolicy, NotificationConfig, PowerOptimizerConfig, PowerRoleTuning,
+    QuickAction, ThermalGuardConfig, UiLanguage, UiTheme,
 };
 pub use fan_curve::{
     FanCurve, FanCurvePoint, FAN_CURVE_TEMP_SENTINEL, MAX_FAN_CURVE_POINTS, MAX_FAN_RPM,
 };
 pub use ipc::{
-    AutomationRunOutcome, CommandOutcome, DeactivateDgpuResult, DebugSimAction, DiagnosticsBundle,
-    ExportConfigResult, HelloInfo, ImportConfigParams, ImportConfigResult, IpcErrorPayload,
+    AcquireGpuLeaseParams, AcquireGpuLeaseResult, AutomationRunOutcome, BuildBoostResult,
+    CommandOutcome, DeactivateDgpuResult, DebugSimAction, DiagnosticsBundle, ExportConfigResult,
+    HardwareProfileResult, HelloInfo, ImportConfigParams, ImportConfigResult, IpcErrorPayload,
     IpcEvent, IpcRequest, IpcResponse, PolicyError, PolicyWarning, QuickActionRunOutcome,
-    RunQuickActionParams, DEFAULT_TCP_ADDR, DEFAULT_UNIX_SOCKET, IPC_METHOD_DEACTIVATE_DGPU,
-    IPC_METHOD_EXPORT_CONFIG, IPC_METHOD_GET_DIAGNOSTICS, IPC_METHOD_IMPORT_CONFIG,
-    IPC_METHOD_RUN_QUICK_ACTION, PROTOCOL_VERSION,
+    ReleaseGpuLeaseParams, RunQuickActionParams, RuntimeGpuModeResult, SetBuildBoostParams,
+    SetGpuAppsParams, SetRuntimeGpuModeParams, DEFAULT_GPU_MODE_FILE,
+    DEFAULT_HARDWARE_PROFILE_PATH, DEFAULT_TCP_ADDR, DEFAULT_UNIX_SOCKET,
+    IPC_METHOD_ACQUIRE_GPU_LEASE, IPC_METHOD_APPLY_POWER_OPTIMIZER, IPC_METHOD_DEACTIVATE_DGPU,
+    IPC_METHOD_EXPORT_CONFIG, IPC_METHOD_GET_DIAGNOSTICS, IPC_METHOD_GET_HARDWARE_PROFILE,
+    IPC_METHOD_IMPORT_CONFIG, IPC_METHOD_LIST_GPU_APPS, IPC_METHOD_RELEASE_GPU_LEASE,
+    IPC_METHOD_REPROBE_HARDWARE, IPC_METHOD_RUN_QUICK_ACTION, IPC_METHOD_SET_BUILD_BOOST,
+    IPC_METHOD_SET_GPU_APPS, IPC_METHOD_SET_RUNTIME_GPU_MODE, LEGACY_UNIX_SOCKET, PROTOCOL_VERSION,
 };
 pub use models::{
-    ConflictingService, DeviceInfo, DeviceState, DgpuPowerState, DgpuProcess, DgpuStatus,
-    GpuWorkingMode, KeyboardBacklight, PowerMode, PowerSource, Preset, PresetId, SoftLimits,
-    Telemetry, Toggle, ToggleStates,
+    BatteryHardwareInfo, BiosInterfaceReport, ConflictingService, DeviceInfo, DeviceState,
+    DgpuPowerState, DgpuProcess, DgpuStatus, FeatureAvailability, GpuAppProfile, GpuLeaseInfo,
+    GpuWorkingMode, HardwareProfile, KeyboardBacklight, PanelHardwareInfo, PowerMode, PowerSource,
+    Preset, PresetId, RuntimeGpuMode, SoftLimits, StorageDriveInfo, Telemetry, Toggle,
+    ToggleStates,
 };
 pub use policy::{
     apply_thermal_guard_reduction, ApplicationOrder, PolicyEngine, PowerSourceDebouncer,

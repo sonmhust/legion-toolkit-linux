@@ -3,6 +3,15 @@ name = "legion-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+default-run = "legion-cli"
+
+[[bin]]
+name = "legion-cli"
+path = "src/main.rs"
+
+[[bin]]
+name = "legion-gpu-run"
+path = "src/bin/legion-gpu-run.rs"
 
 [dependencies]
 clap = { workspace = true }

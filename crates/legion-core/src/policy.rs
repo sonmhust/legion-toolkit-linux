@@ -369,6 +369,8 @@ impl PolicyEngine {
                 Ok(None)
             }
             AutomationAction::GpuMode { .. }
+            | AutomationAction::SetRuntimeGpuMode { .. }
+            | AutomationAction::ApplyPowerOptimizer
             | AutomationAction::KeyboardLight { .. }
             | AutomationAction::SetToggle { .. }
             | AutomationAction::DeactivateGpu
@@ -426,6 +428,8 @@ impl PolicyEngine {
             AutomationAction::PowerMode { .. }
             | AutomationAction::ApplyPreset { .. }
             | AutomationAction::GpuMode { .. }
+            | AutomationAction::SetRuntimeGpuMode { .. }
+            | AutomationAction::ApplyPowerOptimizer
             | AutomationAction::KeyboardLight { .. }
             | AutomationAction::SetToggle { .. }
             | AutomationAction::DeactivateGpu
@@ -459,6 +463,39 @@ impl PolicyEngine {
         if let Some(ref curve) = sanitized.saved_fan_curve {
             curve.validate()?;
         }
+
+        // Clamp built-in TLP power optimizer settings to safe hardware bounds.
+        sanitized.power_optimizer.ac.cpu_max_perf_pct =
+            sanitized.power_optimizer.ac.cpu_max_perf_pct.clamp(10, 100);
+        sanitized.power_optimizer.battery.cpu_max_perf_pct = sanitized
+            .power_optimizer
+            .battery
+            .cpu_max_perf_pct
+            .clamp(10, 100);
+        sanitized.power_optimizer.build_boost_battery_pct = sanitized
+            .power_optimizer
+            .build_boost_battery_pct
+            .clamp(20, 100);
+        sanitized.power_optimizer.ac.pcore_max_freq_mhz = sanitized
+            .power_optimizer
+            .ac
+            .pcore_max_freq_mhz
+            .map(|m| m.clamp(800, 6000));
+        sanitized.power_optimizer.battery.pcore_max_freq_mhz = sanitized
+            .power_optimizer
+            .battery
+            .pcore_max_freq_mhz
+            .map(|m| m.clamp(800, 6000));
+        sanitized.power_optimizer.ac.dirty_writeback_centisecs = sanitized
+            .power_optimizer
+            .ac
+            .dirty_writeback_centisecs
+            .clamp(100, 6000);
+        sanitized.power_optimizer.battery.dirty_writeback_centisecs = sanitized
+            .power_optimizer
+            .battery
+            .dirty_writeback_centisecs
+            .clamp(100, 6000);
 
         let mut seen_rule_ids = HashSet::new();
         for (idx, rule) in sanitized.automation.rules.iter_mut().enumerate() {

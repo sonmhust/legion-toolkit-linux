@@ -2,11 +2,14 @@
 import type { DeviceInfo } from "./DeviceInfo";
 import type { DgpuStatus } from "./DgpuStatus";
 import type { FanCurve } from "./FanCurve";
+import type { GpuLeaseInfo } from "./GpuLeaseInfo";
 import type { GpuWorkingMode } from "./GpuWorkingMode";
+import type { HardwareProfile } from "./HardwareProfile";
 import type { KeyboardBacklight } from "./KeyboardBacklight";
 import type { PresetId } from "./PresetId";
+import type { RuntimeGpuMode } from "./RuntimeGpuMode";
 import type { SoftLimits } from "./SoftLimits";
 import type { Telemetry } from "./Telemetry";
 import type { ToggleStates } from "./ToggleStates";
 
-export type DeviceState = { telemetry: Telemetry, toggles: ToggleStates, keyboard_backlight: KeyboardBacklight, active_preset: PresetId | null, soft_limits: SoftLimits | null, manual_override: boolean, thermal_guard_step: number, target_refresh_hz: number, fan_curve: FanCurve, gpu_mode: GpuWorkingMode, dgpu_status: DgpuStatus, device_info: DeviceInfo, };
+export type DeviceState = { telemetry: Telemetry, toggles: ToggleStates, keyboard_backlight: KeyboardBacklight, active_preset: PresetId | null, soft_limits: SoftLimits | null, manual_override: boolean, thermal_guard_step: number, target_refresh_hz: number, fan_curve: FanCurve, gpu_mode: GpuWorkingMode, runtime_gpu_mode: RuntimeGpuMode, gpu_vfs_locked: boolean, active_gpu_leases: Array<GpuLeaseInfo>, build_boost_active: boolean, dgpu_status: DgpuStatus, device_info: DeviceInfo, hardware_profile: HardwareProfile | null, };

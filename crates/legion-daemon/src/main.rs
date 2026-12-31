@@ -1,17 +1,20 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Parser;
 use tokio::sync::watch;
 
-use legion_core::{BackendError, HardwareBackend};
 #[cfg(target_os = "windows")]
 use legion_core::DEFAULT_TCP_ADDR;
+use legion_core::{
+    BackendError, HardwareBackend, DEFAULT_GPU_MODE_FILE, DEFAULT_HARDWARE_PROFILE_PATH,
+};
 #[cfg(unix)]
-use legion_core::DEFAULT_UNIX_SOCKET;
+use legion_core::{DEFAULT_UNIX_SOCKET, LEGACY_UNIX_SOCKET};
 
 use legion_daemon::config_store::{default_config_path, ConfigStore};
+use legion_daemon::hardware_probe::{probe_hardware_from_root, save_hardware_profile};
 use legion_daemon::ipc_server;
 #[cfg(not(target_os = "windows"))]
 use legion_daemon::linux_backend::LinuxBackend;
@@ -22,7 +25,11 @@ use legion_daemon::mock_backend::MockBackend;
 use legion_daemon::runtime::DaemonRuntime;
 
 #[derive(Debug, Parser)]
-#[command(name = "legion-daemon", version, about = "Hardware control daemon for legion-ctl")]
+#[command(
+    name = "legion-toolkit-daemon",
+    version,
+    about = "Hardware control daemon for LegionLinuxToolkit"
+)]
 struct Cli {
     /// Use the mock hardware backend (always active on Windows).
     #[arg(long)]
@@ -32,7 +39,15 @@ struct Cli {
     #[arg(long)]
     once: bool,
 
-    /// IPC listen endpoint (TCP addr on Windows; Unix socket path on Unix, overrides LEGION_CTL_SOCKET).
+    /// Probe hardware compatibility profile, save JSON to --output (or default path), and exit.
+    #[arg(long)]
+    probe_hardware: bool,
+
+    /// Output path for --probe-hardware (use `-` for stdout).
+    #[arg(long)]
+    output: Option<PathBuf>,
+
+    /// IPC listen endpoint (TCP addr on Windows; Unix socket path on Unix, overrides LEGION_TOOLKIT_SOCKET / LEGION_CTL_SOCKET).
     #[arg(long)]
     listen: Option<String>,
 
@@ -84,11 +99,18 @@ fn resolve_model_name(cli_model: Option<&str>) -> String {
 }
 
 #[cfg(unix)]
-fn resolve_unix_socket_path_with_env(cli_listen: Option<&str>, env_socket: Option<&str>) -> PathBuf {
+fn resolve_unix_socket_path_with_env(
+    cli_listen: Option<&str>,
+    toolkit_env_socket: Option<&str>,
+    legacy_env_socket: Option<&str>,
+) -> PathBuf {
     if let Some(path) = cli_listen.map(str::trim).filter(|s| !s.is_empty()) {
         return PathBuf::from(path);
     }
-    if let Some(path) = env_socket.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(path) = toolkit_env_socket.map(str::trim).filter(|s| !s.is_empty()) {
+        return PathBuf::from(path);
+    }
+    if let Some(path) = legacy_env_socket.map(str::trim).filter(|s| !s.is_empty()) {
         return PathBuf::from(path);
     }
     PathBuf::from(DEFAULT_UNIX_SOCKET)
@@ -96,8 +118,32 @@ fn resolve_unix_socket_path_with_env(cli_listen: Option<&str>, env_socket: Optio
 
 #[cfg(unix)]
 fn resolve_unix_socket_path(cli_listen: Option<&str>) -> PathBuf {
-    let env_val = std::env::var("LEGION_CTL_SOCKET").ok();
-    resolve_unix_socket_path_with_env(cli_listen, env_val.as_deref())
+    let toolkit_env = std::env::var("LEGION_TOOLKIT_SOCKET").ok();
+    let legacy_env = std::env::var("LEGION_CTL_SOCKET").ok();
+    resolve_unix_socket_path_with_env(
+        cli_listen,
+        toolkit_env.as_deref(),
+        legacy_env.as_deref(),
+    )
+}
+
+#[cfg(unix)]
+fn create_legacy_socket_symlink_best_effort(active_sock: &Path) {
+    if active_sock != Path::new(DEFAULT_UNIX_SOCKET) {
+        return;
+    }
+    let legacy_path = Path::new(LEGACY_UNIX_SOCKET);
+    if let Some(parent) = legacy_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(legacy_path) {
+        if meta.file_type().is_symlink() {
+            let _ = std::fs::remove_file(legacy_path);
+        } else {
+            return;
+        }
+    }
+    let _ = std::os::unix::fs::symlink(active_sock, legacy_path);
 }
 
 fn select_backend(use_mock: bool, model_name: String) -> Result<SelectedBackend, BackendError> {
@@ -133,6 +179,37 @@ fn select_backend(use_mock: bool, model_name: String) -> Result<SelectedBackend,
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+
+    if cli.probe_hardware {
+        let source = if cli.mock { "mock_probe" } else { "postinst" };
+        let profile = probe_hardware_from_root(Path::new("/"), source, !cli.mock);
+        let output_path = cli
+            .output
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_HARDWARE_PROFILE_PATH));
+        if output_path == Path::new("-") {
+            return match serde_json::to_string_pretty(&profile) {
+                Ok(json) => {
+                    println!("{json}");
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("legion-toolkit-daemon: failed to serialize hardware profile: {err}");
+                    ExitCode::from(1)
+                }
+            };
+        }
+        return match save_hardware_profile(&output_path, &profile) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!(
+                    "legion-toolkit-daemon: failed to write hardware profile to {}: {err}",
+                    output_path.display()
+                );
+                ExitCode::from(1)
+            }
+        };
+    }
+
     let model_name = resolve_model_name(cli.model.as_deref());
 
     let selected = match select_backend(cli.mock, model_name) {
@@ -213,7 +290,15 @@ fn main() -> ExitCode {
             SelectedBackend::Mock(mock) => DaemonRuntime::new_mock(mock, config_store).await,
             #[cfg(not(target_os = "windows"))]
             SelectedBackend::Linux(linux) => {
-                DaemonRuntime::new_linux(linux as Arc<dyn HardwareBackend>, config_store).await
+                DaemonRuntime::new_linux_with_paths(
+                    linux as Arc<dyn HardwareBackend>,
+                    config_store,
+                    PathBuf::from("/"),
+                    PathBuf::from(DEFAULT_GPU_MODE_FILE),
+                    PathBuf::from(DEFAULT_HARDWARE_PROFILE_PATH),
+                    true,
+                )
+                .await
             }
         };
 
@@ -288,11 +373,12 @@ fn main() -> ExitCode {
             #[cfg(unix)]
             {
                 let sock = resolve_unix_socket_path(listen_opt.as_deref());
+                create_legacy_socket_symlink_best_effort(&sock);
                 if let Err(err) =
                     ipc_server::run_unix_server(&sock, ipc_runtime, ipc_shutdown).await
                 {
                     eprintln!(
-                        "legion-daemon: Unix IPC server error on {}: {err}",
+                        "legion-toolkit-daemon: Unix IPC server error on {}: {err}",
                         sock.display()
                     );
                 }
@@ -309,6 +395,7 @@ fn main() -> ExitCode {
             let _ = h.await;
         }
         runtime.cancel_pending_background_writes().await;
+        runtime.restore_power_optimizer_for_shutdown().await;
         #[cfg(not(target_os = "windows"))]
         if let Some(linux) = linux_shutdown_handle {
             let _ = tokio::task::spawn_blocking(move || {
@@ -377,21 +464,33 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn unix_socket_resolution_prefers_cli_then_env_then_default() {
+    fn unix_socket_resolution_prefers_cli_then_toolkit_env_then_legacy_env_then_default() {
         assert_eq!(
-            resolve_unix_socket_path_with_env(Some("/tmp/cli.sock"), Some("/tmp/env.sock")),
+            resolve_unix_socket_path_with_env(
+                Some("/tmp/cli.sock"),
+                Some("/tmp/toolkit.sock"),
+                Some("/tmp/legacy.sock")
+            ),
             PathBuf::from("/tmp/cli.sock")
         );
         assert_eq!(
-            resolve_unix_socket_path_with_env(Some("   "), Some("/tmp/env.sock")),
-            PathBuf::from("/tmp/env.sock")
+            resolve_unix_socket_path_with_env(
+                Some("   "),
+                Some("  /tmp/toolkit.sock  "),
+                Some("/tmp/legacy.sock")
+            ),
+            PathBuf::from("/tmp/toolkit.sock")
         );
         assert_eq!(
-            resolve_unix_socket_path_with_env(None, Some("")),
+            resolve_unix_socket_path_with_env(None, Some(""), Some(" /tmp/legacy.sock ")),
+            PathBuf::from("/tmp/legacy.sock")
+        );
+        assert_eq!(
+            resolve_unix_socket_path_with_env(None, Some(""), Some("")),
             PathBuf::from(DEFAULT_UNIX_SOCKET)
         );
         assert_eq!(
-            resolve_unix_socket_path_with_env(None, None),
+            resolve_unix_socket_path_with_env(None, None, None),
             PathBuf::from(DEFAULT_UNIX_SOCKET)
         );
     }

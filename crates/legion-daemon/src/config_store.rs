@@ -3,6 +3,9 @@ use std::path::{Path, PathBuf};
 
 use legion_core::{AppConfig, PolicyEngine, PolicyError};
 
+pub const DEFAULT_CONFIG_PATH: &str = "/etc/legion-linux-toolkit/config.toml";
+pub const LEGACY_CONFIG_PATH: &str = "/etc/legion-ctl/config.toml";
+
 #[derive(Debug)]
 pub enum ConfigError {
     Io(std::io::Error),
@@ -52,25 +55,41 @@ pub fn default_config_path() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
         if let Some(appdata) = std::env::var_os("APPDATA") {
-            return PathBuf::from(appdata).join("legion-ctl").join("config.toml");
+            return PathBuf::from(appdata)
+                .join("legion-linux-toolkit")
+                .join("config.toml");
         }
-        PathBuf::from("legion-ctl-config.toml")
+        PathBuf::from("legion-linux-toolkit-config.toml")
     }
 
     #[cfg(not(target_os = "windows"))]
     {
-        PathBuf::from("/etc/legion-ctl/config.toml")
+        PathBuf::from(DEFAULT_CONFIG_PATH)
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct ConfigStore {
     path: PathBuf,
+    legacy_path: Option<PathBuf>,
 }
 
 impl ConfigStore {
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        let legacy_path = if path == Path::new(DEFAULT_CONFIG_PATH) {
+            Some(PathBuf::from(LEGACY_CONFIG_PATH))
+        } else {
+            None
+        };
+        Self { path, legacy_path }
+    }
+
+    /// Constructs a `ConfigStore` with an explicit legacy fallback path (for migration/tests).
+    pub fn with_legacy_path(path: PathBuf, legacy_path: PathBuf) -> Self {
+        Self {
+            path,
+            legacy_path: Some(legacy_path),
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -82,12 +101,22 @@ impl ConfigStore {
             let raw = fs::read_to_string(&self.path)?;
             let parsed: AppConfig = toml::from_str(&raw)?;
             let validated = PolicyEngine::validate_config(&parsed)?;
-            Ok(validated)
-        } else {
-            let defaults = AppConfig::default();
-            self.save(&defaults)?;
-            Ok(defaults)
+            return Ok(validated);
         }
+
+        if let Some(ref legacy) = self.legacy_path {
+            if legacy.exists() {
+                let raw = fs::read_to_string(legacy)?;
+                let parsed: AppConfig = toml::from_str(&raw)?;
+                let validated = PolicyEngine::validate_config(&parsed)?;
+                let _ = self.save(&validated);
+                return Ok(validated);
+            }
+        }
+
+        let defaults = AppConfig::default();
+        self.save(&defaults)?;
+        Ok(defaults)
     }
 
     pub fn save(&self, config: &AppConfig) -> Result<(), ConfigError> {
@@ -176,5 +205,42 @@ mod tests {
         assert!(loaded.presets.iter().any(|p| p.id == PresetId::C140W));
 
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn load_or_init_migrates_legacy_path_into_new_path() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "legion_cfg_legacy_path_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let legacy_path = dir.join("legion-ctl/config.toml");
+        let new_path = dir.join("legion-linux-toolkit/config.toml");
+
+        let cfg = AppConfig {
+            allow_custom_on_low_wattage: true,
+            power_source_debounce_ms: 4200,
+            ..Default::default()
+        };
+        ConfigStore::new(legacy_path.clone()).save(&cfg).unwrap();
+
+        let store = ConfigStore::with_legacy_path(new_path.clone(), legacy_path.clone());
+        assert!(!new_path.exists());
+        let loaded = store.load_or_init().unwrap();
+        assert!(loaded.allow_custom_on_low_wattage);
+        assert_eq!(loaded.power_source_debounce_ms, 4200);
+        assert!(new_path.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_config_path_uses_new_toolkit_directory() {
+        #[cfg(not(target_os = "windows"))]
+        assert_eq!(default_config_path(), PathBuf::from(DEFAULT_CONFIG_PATH));
     }
 }

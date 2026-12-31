@@ -3,6 +3,7 @@ import type { GpuWorkingMode } from "./GpuWorkingMode";
 import type { KeyboardBacklight } from "./KeyboardBacklight";
 import type { PowerMode } from "./PowerMode";
 import type { PresetId } from "./PresetId";
+import type { RuntimeGpuMode } from "./RuntimeGpuMode";
 import type { Toggle } from "./Toggle";
 
-export type AutomationAction = { "PowerMode": { mode: PowerMode, } } | { "DisplayBrightness": { percent: number, } } | { "DisplayResolution": { width: number, height: number, } } | { "DisplayScale": { percent: number, } } | { "DisplayRefreshRate": { hz: number, } } | { "GpuMode": { mode: GpuWorkingMode, } } | { "KeyboardLight": { level: KeyboardBacklight, } } | { "ApplyPreset": { preset_id: PresetId, } } | { "SetToggle": { toggle: Toggle, enabled: boolean, } } | { "Delay": { ms: number, } } | "DeactivateGpu" | { "Notify": { title: string, body: string, } } | { "RunCommand": { command: string, args: Array<string>, } } | "TurnOffDisplay" | { "AudioMute": { muted: boolean, } };
+export type AutomationAction = { "PowerMode": { mode: PowerMode, } } | { "DisplayBrightness": { percent: number, } } | { "DisplayResolution": { width: number, height: number, } } | { "DisplayScale": { percent: number, } } | { "DisplayRefreshRate": { hz: number, } } | { "GpuMode": { mode: GpuWorkingMode, } } | { "SetRuntimeGpuMode": { mode: RuntimeGpuMode, } } | "ApplyPowerOptimizer" | { "KeyboardLight": { level: KeyboardBacklight, } } | { "ApplyPreset": { preset_id: PresetId, } } | { "SetToggle": { toggle: Toggle, enabled: boolean, } } | { "Delay": { ms: number, } } | "DeactivateGpu" | { "Notify": { title: string, body: string, } } | { "RunCommand": { command: string, args: Array<string>, } } | "TurnOffDisplay" | { "AudioMute": { muted: boolean, } };

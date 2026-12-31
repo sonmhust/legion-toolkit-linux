@@ -1,22 +1,147 @@
-//! Tauri desktop frontend host for Legion Ctl.
+//! Tauri desktop frontend host for LegionLinuxToolkit.
 //!
-//! Bridges the web UI and system tray to `legion-daemon` over IPC and drives
-//! local desktop display, backlight, and audio controls.
+//! Bridges the web UI and system tray to `legion-toolkit-daemon` over IPC and drives
+//! local desktop display, backlight, audio, and per-app GPU wrapper controls.
 
 mod display;
+mod gpu_apps;
 mod ipc_client;
 mod tray;
 mod window;
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use legion_core::{AppConfig, ImportConfigResult, IPC_METHOD_IMPORT_CONFIG};
-use tauri::Manager;
+use legion_core::{AppConfig, CloseAction, ImportConfigResult, IPC_METHOD_IMPORT_CONFIG};
+use tauri::{Emitter, Manager};
 
 pub struct AppState {
     pub ipc_client: Arc<ipc_client::IpcClient>,
     pub quitting: AtomicBool,
+    pub close_action: Mutex<CloseAction>,
+}
+
+fn sync_close_action_from_config(state: &AppState, cfg: &AppConfig) {
+    if let Ok(mut guard) = state.close_action.lock() {
+        *guard = cfg.close_action;
+    }
+}
+
+fn autostart_desktop_path() -> Option<PathBuf> {
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        return Some(
+            PathBuf::from(xdg)
+                .join("autostart")
+                .join("legion-linux-toolkit-gui.desktop"),
+        );
+    }
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(|home| {
+            PathBuf::from(home)
+                .join(".config")
+                .join("autostart")
+                .join("legion-linux-toolkit-gui.desktop")
+        })
+}
+
+fn render_autostart_desktop(enabled: bool, start_minimized: bool) -> String {
+    let exec_line = if start_minimized {
+        "/usr/bin/legion-toolkit-gui --minimized"
+    } else {
+        "/usr/bin/legion-toolkit-gui"
+    };
+    format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Version=1.0\n\
+         Name=LegionLinuxToolkit\n\
+         GenericName=Lenovo Legion Hardware Control\n\
+         Exec={exec_line}\n\
+         Icon=legion-linux-toolkit\n\
+         Terminal=false\n\
+         Categories=System;Settings;HardwareSettings;\n\
+         StartupNotify=false\n\
+         StartupWMClass=legion-toolkit-gui\n\
+         OnlyShowIn=X-Cinnamon;GNOME;XFCE;MATE;KDE;\n\
+         X-GNOME-Autostart-enabled={enabled}\n\
+         Hidden={hidden}\n",
+        enabled = if enabled { "true" } else { "false" },
+        hidden = if enabled { "false" } else { "true" },
+    )
+}
+
+#[tauri::command]
+fn get_autostart_enabled() -> bool {
+    let Some(user_path) = autostart_desktop_path() else {
+        return std::path::Path::new("/etc/xdg/autostart/legion-linux-toolkit-gui.desktop")
+            .exists();
+    };
+    let target = if user_path.exists() {
+        user_path
+    } else {
+        PathBuf::from("/etc/xdg/autostart/legion-linux-toolkit-gui.desktop")
+    };
+    let Ok(raw) = std::fs::read_to_string(target) else {
+        return false;
+    };
+    let mut hidden = false;
+    let mut gnome_enabled = true;
+    for line in raw.lines() {
+        let line = line.trim();
+        if let Some(v) = line.strip_prefix("Hidden=") {
+            hidden = v.eq_ignore_ascii_case("true");
+        } else if let Some(v) = line.strip_prefix("X-GNOME-Autostart-enabled=") {
+            gnome_enabled = !v.eq_ignore_ascii_case("false");
+        }
+    }
+    !hidden && gnome_enabled
+}
+
+#[tauri::command]
+fn set_autostart_enabled(enabled: bool, start_minimized: bool) -> Result<bool, String> {
+    let path = autostart_desktop_path().ok_or_else(|| "Cannot resolve HOME directory".to_string())?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Cannot create autostart dir: {e}"))?;
+    }
+    let body = render_autostart_desktop(enabled, start_minimized);
+    std::fs::write(&path, body).map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
+    Ok(enabled)
+}
+
+#[tauri::command]
+async fn confirm_close_action(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    action: CloseAction,
+    remember: bool,
+) -> Result<(), String> {
+    if remember && matches!(action, CloseAction::Minimize | CloseAction::Quit) {
+        if let Ok(mut guard) = state.close_action.lock() {
+            *guard = action;
+        }
+        if let Ok(raw_cfg) = state.ipc_client.call("get_config", serde_json::json!({})).await {
+            if let Ok(mut cfg) = serde_json::from_value::<AppConfig>(raw_cfg) {
+                cfg.close_action = action;
+                let _ = state
+                    .ipc_client
+                    .call("update_config", serde_json::json!({ "config": cfg }))
+                    .await;
+            }
+        }
+    }
+
+    match action {
+        CloseAction::Minimize | CloseAction::Ask => {
+            window::hide_main(&app);
+        }
+        CloseAction::Quit => {
+            state.quitting.store(true, Ordering::SeqCst);
+            app.exit(0);
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -116,14 +241,18 @@ async fn daemon_call(
         }
         _ => {
             let result = state.ipc_client.call(&method, params).await?;
-            if method == "update_config" {
+            if method == "get_config" || method == "update_config" {
                 if let Ok(cfg) = serde_json::from_value::<AppConfig>(result.clone()) {
-                    state
-                        .ipc_client
-                        .sync_tray_quick_actions(&app, &cfg.quick_actions);
+                    sync_close_action_from_config(&state, &cfg);
+                    if method == "update_config" {
+                        state
+                            .ipc_client
+                            .sync_tray_quick_actions(&app, &cfg.quick_actions);
+                    }
                 }
             } else if method == IPC_METHOD_IMPORT_CONFIG {
                 if let Ok(imported) = serde_json::from_value::<ImportConfigResult>(result.clone()) {
+                    sync_close_action_from_config(&state, &imported.config);
                     state
                         .ipc_client
                         .sync_tray_quick_actions(&app, &imported.config.quick_actions);
@@ -149,8 +278,17 @@ pub fn run() {
         .manage(AppState {
             ipc_client: Arc::clone(&ipc_client),
             quitting: AtomicBool::new(false),
+            close_action: Mutex::new(CloseAction::Ask),
         })
-        .invoke_handler(tauri::generate_handler![daemon_call])
+        .invoke_handler(tauri::generate_handler![
+            daemon_call,
+            confirm_close_action,
+            get_autostart_enabled,
+            set_autostart_enabled,
+            gpu_apps::list_installed_desktop_apps,
+            gpu_apps::sync_gpu_app_desktop_overrides,
+            gpu_apps::launch_with_gpu_wrapper
+        ])
         .setup(move |app| {
             let tray_ctrl = tray::setup_tray(app.handle())?;
             ipc_client.start(app.handle().clone(), tray_ctrl);
@@ -160,12 +298,41 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building Legion Ctl Tauri application");
+        .expect("error while building LegionLinuxToolkit Tauri application");
 
     app.run(|app, event| match event {
         tauri::RunEvent::ExitRequested { api, .. } => {
             if !app.state::<AppState>().quitting.load(Ordering::SeqCst) {
                 api.prevent_exit();
+            }
+        }
+        tauri::RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::CloseRequested { api, .. },
+            ..
+        } if label == window::MAIN_WINDOW_LABEL => {
+            let state = app.state::<AppState>();
+            if state.quitting.load(Ordering::SeqCst) {
+                return;
+            }
+            let action = state
+                .close_action
+                .lock()
+                .map(|g| *g)
+                .unwrap_or(CloseAction::Ask);
+            match action {
+                CloseAction::Minimize => {
+                    api.prevent_close();
+                    window::hide_main(app);
+                }
+                CloseAction::Quit => {
+                    state.quitting.store(true, Ordering::SeqCst);
+                    app.exit(0);
+                }
+                CloseAction::Ask => {
+                    api.prevent_close();
+                    let _ = app.emit("close_requested_ask", ());
+                }
             }
         }
         tauri::RunEvent::WindowEvent {
@@ -200,8 +367,8 @@ mod tests {
         let index_html = std::str::from_utf8(&index_asset)
             .expect("embedded index.html must be valid UTF-8");
         assert!(
-            index_html.contains("LEGION CTL"),
-            "embedded index.html should contain Legion Ctl UI markup"
+            index_html.contains("LegionLinuxToolkit"),
+            "embedded index.html should contain LegionLinuxToolkit UI markup"
         );
     }
 

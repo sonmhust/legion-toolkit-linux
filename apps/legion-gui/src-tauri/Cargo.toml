@@ -1,9 +1,9 @@
 [package]
 name = "legion-gui"
-version = "0.1.17"
+version = "1.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "Tauri desktop GUI and system tray controller for Legion Ctl"
+description = "Tauri desktop GUI and system tray controller for LegionLinuxToolkit"
 repository = "https://github.com/sonmhust/legion-toolkit-linux"
 keywords = ["lenovo", "legion", "linux", "hardware", "tauri"]
 categories = ["hardware-support", "os::linux-apis"]
@@ -20,7 +20,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 legion-core = { path = "../../../crates/legion-core" }
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2", features = ["tray-icon", "linux-ksni"] }
 tauri-plugin-single-instance = "2"
 tokio = { workspace = true }
 serde = { workspace = true }

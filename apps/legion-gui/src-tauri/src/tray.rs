@@ -2,12 +2,11 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use legion_core::{
-    DeviceState, PowerMode, PowerSource, PresetId, QuickAction, IPC_METHOD_RUN_QUICK_ACTION,
+    DeviceState, PowerMode, PowerSource, PresetId, QuickAction, RuntimeGpuMode,
+    IPC_METHOD_RUN_QUICK_ACTION, IPC_METHOD_SET_RUNTIME_GPU_MODE,
 };
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu, SubmenuBuilder};
-use tauri::tray::TrayIconBuilder;
-#[cfg(target_os = "windows")]
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Wry};
 
 use crate::{window, AppState};
@@ -18,6 +17,9 @@ const ID_MODE_QUIET: &str = "mode_quiet";
 const ID_MODE_BALANCED: &str = "mode_balanced";
 const ID_MODE_PERFORMANCE: &str = "mode_performance";
 const ID_MODE_CUSTOM: &str = "mode_custom";
+const ID_GPU_IGPU: &str = "gpu_mode_integrated_only";
+const ID_GPU_HYBRID: &str = "gpu_mode_hybrid";
+const ID_GPU_DEDICATED: &str = "gpu_mode_dedicated_offload";
 const ID_PRESET_FULL: &str = "preset_full_300w";
 const ID_PRESET_245W: &str = "preset_c245w";
 const ID_PRESET_170W: &str = "preset_soft_170w";
@@ -101,7 +103,7 @@ pub(crate) fn format_status_label(source: PowerSource, mode: PowerMode) -> Strin
 }
 
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<Arc<TrayController>> {
-    let open_item = MenuItem::with_id(app, ID_OPEN, "Open Legion Ctl", true, None::<&str>)?;
+    let open_item = MenuItem::with_id(app, ID_OPEN, "Open LegionLinuxToolkit", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let status_item = MenuItem::with_id(
         app,
@@ -122,6 +124,29 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<Arc<TrayController>> {
         .item(&balanced_item)
         .item(&performance_item)
         .item(&custom_mode_item)
+        .build()?;
+
+    let gpu_igpu_item = MenuItem::with_id(
+        app,
+        ID_GPU_IGPU,
+        "iGPU Only (0W Locked)",
+        true,
+        None::<&str>,
+    )?;
+    let gpu_hybrid_item =
+        MenuItem::with_id(app, ID_GPU_HYBRID, "Hybrid (Per-App)", true, None::<&str>)?;
+    let gpu_dedicated_item = MenuItem::with_id(
+        app,
+        ID_GPU_DEDICATED,
+        "Dedicated Offload",
+        true,
+        None::<&str>,
+    )?;
+
+    let gpu_mode_submenu = SubmenuBuilder::new(app, "GPU Mode (No Restart)")
+        .item(&gpu_igpu_item)
+        .item(&gpu_hybrid_item)
+        .item(&gpu_dedicated_item)
         .build()?;
 
     let preset_full =
@@ -173,6 +198,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<Arc<TrayController>> {
             &sep1,
             &status_item,
             &mode_submenu,
+            &gpu_mode_submenu,
             &preset_submenu,
             &quick_actions_submenu,
             &sep2,
@@ -185,30 +211,23 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<Arc<TrayController>> {
         None => tauri::include_image!("icons/32x32.png"),
     };
 
-    #[cfg(target_os = "linux")]
-    let show_menu_on_left_click = true;
-    #[cfg(not(target_os = "linux"))]
-    let show_menu_on_left_click = false;
-
     let builder = TrayIconBuilder::with_id("legion-tray")
         .icon(icon)
+        .title("LegionLinuxToolkit")
+        .tooltip("LegionLinuxToolkit — Click to open, right-click for menu")
         .menu(&menu)
-        .show_menu_on_left_click(show_menu_on_left_click)
+        .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {
             handle_menu_event(app, event.id().as_ref());
+        })
+        .on_tray_icon_event(|tray, event| {
+            if should_open_on_tray_event(&event) {
+                let app_handle = tray.app_handle().clone();
+                let _ = tray.app_handle().run_on_main_thread(move || {
+                    window::open_or_focus_main(&app_handle);
+                });
+            }
         });
-
-    #[cfg(target_os = "windows")]
-    let builder = builder.on_tray_icon_event(|tray, event| {
-        if let TrayIconEvent::Click {
-            button: MouseButton::Left,
-            button_state: MouseButtonState::Up,
-            ..
-        } = event
-        {
-            window::open_or_focus_main(tray.app_handle());
-        }
-    });
 
     builder.build(app)?;
 
@@ -218,6 +237,17 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<Arc<TrayController>> {
         quick_actions_submenu,
         quick_action_items: Mutex::new(vec![qa_silent, qa_gaming]),
     }))
+}
+
+pub(crate) fn should_open_on_tray_event(event: &TrayIconEvent) -> bool {
+    matches!(
+        event,
+        TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        }
+    )
 }
 
 fn handle_menu_event(app: &AppHandle, id: &str) {
@@ -234,6 +264,9 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
         ID_MODE_BALANCED => spawn_power_mode(app, PowerMode::Balanced),
         ID_MODE_PERFORMANCE => spawn_power_mode(app, PowerMode::Performance),
         ID_MODE_CUSTOM => spawn_power_mode(app, PowerMode::Custom),
+        ID_GPU_IGPU => spawn_runtime_gpu_mode(app, RuntimeGpuMode::IntegratedOnly),
+        ID_GPU_HYBRID => spawn_runtime_gpu_mode(app, RuntimeGpuMode::Hybrid),
+        ID_GPU_DEDICATED => spawn_runtime_gpu_mode(app, RuntimeGpuMode::DedicatedOffload),
         ID_PRESET_FULL => spawn_preset(app, PresetId::Full300W),
         ID_PRESET_245W => spawn_preset(app, PresetId::C245W),
         ID_PRESET_170W => spawn_preset(app, PresetId::Soft170W),
@@ -256,6 +289,21 @@ fn spawn_power_mode(app: &AppHandle, mode: PowerMode) {
             .await
         {
             eprintln!("legion-gui: tray set_power_mode({mode:?}) failed: {err}");
+        }
+    });
+}
+
+fn spawn_runtime_gpu_mode(app: &AppHandle, mode: RuntimeGpuMode) {
+    let ipc = Arc::clone(&app.state::<AppState>().ipc_client);
+    tauri::async_runtime::spawn(async move {
+        if let Err(err) = ipc
+            .call(
+                IPC_METHOD_SET_RUNTIME_GPU_MODE,
+                serde_json::json!({ "mode": mode }),
+            )
+            .await
+        {
+            eprintln!("legion-gui: tray set_runtime_gpu_mode({mode:?}) failed: {err}");
         }
     });
 }
@@ -289,8 +337,43 @@ fn spawn_quick_action(app: &AppHandle, id: String) {
 
 #[cfg(test)]
 mod tests {
-    use super::format_status_label;
+    use super::{format_status_label, should_open_on_tray_event};
     use legion_core::{PowerMode, PowerSource};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+    use tauri::{PhysicalPosition, PhysicalSize, Rect};
+
+    fn click_event(button: MouseButton, button_state: MouseButtonState) -> TrayIconEvent {
+        TrayIconEvent::Click {
+            id: "legion-tray".into(),
+            position: PhysicalPosition::new(0.0, 0.0),
+            rect: Rect {
+                position: PhysicalPosition::new(0.0, 0.0).into(),
+                size: PhysicalSize::new(24.0, 24.0).into(),
+            },
+            button,
+            button_state,
+        }
+    }
+
+    #[test]
+    fn tray_left_click_up_opens_window() {
+        assert!(should_open_on_tray_event(&click_event(
+            MouseButton::Left,
+            MouseButtonState::Up,
+        )));
+        assert!(!should_open_on_tray_event(&click_event(
+            MouseButton::Left,
+            MouseButtonState::Down,
+        )));
+        assert!(!should_open_on_tray_event(&click_event(
+            MouseButton::Right,
+            MouseButtonState::Up,
+        )));
+        assert!(!should_open_on_tray_event(&click_event(
+            MouseButton::Middle,
+            MouseButtonState::Up,
+        )));
+    }
 
     #[test]
     fn tray_status_label_is_english() {

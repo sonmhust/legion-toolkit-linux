@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::config::AutomationTrigger;
@@ -11,6 +13,203 @@ pub enum GpuWorkingMode {
     Hybrid,
     HybridIgpuOnly,
     DedicatedGpu,
+}
+
+/// Zero-restart runtime GPU mode managed via VFS device gating, on-demand leases,
+/// and PCIe RTD3 D3cold sleep (Intel i915 always owns eDP-1 and Thunderbolt 4 outputs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum RuntimeGpuMode {
+    /// dGPU stays locked in D3cold (0.0 W); `/dev/nvidia*` and NVIDIA `renderD*` are
+    /// VFS-locked (`0600 root:root`). No app — not even configured dGPU apps — may wake it.
+    IntegratedOnly,
+    /// Desktop, eDP-1, and Thunderbolt 4 stay on Intel iGPU while dGPU sleeps in D3cold (0.0 W).
+    /// Device nodes stay VFS-locked until an enabled app requests an explicit lease via `legion-gpu-run`.
+    #[default]
+    Hybrid,
+    /// Wakes the dGPU without restarting Xorg and routes newly launched apps via PRIME offload.
+    DedicatedOffload,
+}
+
+impl RuntimeGpuMode {
+    /// Short slug stored in `/run/legion-linux-toolkit/gpu-mode`.
+    #[must_use]
+    pub fn as_slug(self) -> &'static str {
+        match self {
+            Self::IntegratedOnly => "integrated",
+            Self::Hybrid => "hybrid",
+            Self::DedicatedOffload => "dedicated",
+        }
+    }
+
+    /// Parses a mode slug from `/run/legion-linux-toolkit/gpu-mode` or CLI args.
+    #[must_use]
+    pub fn from_slug(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+            "integrated" | "integrated-only" | "integratedonly" | "igpu" | "igpu-only" => {
+                Some(Self::IntegratedOnly)
+            }
+            "hybrid" | "hybrid-per-app" | "per-app" => Some(Self::Hybrid),
+            "dedicated" | "dedicated-offload" | "dedicatedoffload" | "dgpu" => {
+                Some(Self::DedicatedOffload)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Per-application GPU routing profile synced to `~/.local/share/applications/`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+#[serde(default)]
+pub struct GpuAppProfile {
+    pub app_id: String,
+    pub name: String,
+    pub exec_preview: String,
+    pub desktop_file: Option<String>,
+    pub custom_binary: Option<String>,
+    pub enabled: bool,
+}
+
+/// Active on-demand dGPU lease held by a launched process via `legion-gpu-run`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+#[serde(default)]
+pub struct GpuLeaseInfo {
+    pub lease_id: String,
+    pub app_id: String,
+    pub pid: u32,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub acquired_at_ms: u64,
+}
+
+/// Hardware support status for a single feature, evaluated at package install time.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+#[serde(default)]
+pub struct FeatureAvailability {
+    pub supported: bool,
+    pub reason: Option<String>,
+}
+
+impl FeatureAvailability {
+    #[must_use]
+    pub fn available() -> Self {
+        Self {
+            supported: true,
+            reason: None,
+        }
+    }
+
+    #[must_use]
+    pub fn unavailable(reason: impl Into<String>) -> Self {
+        Self {
+            supported: false,
+            reason: Some(reason.into()),
+        }
+    }
+}
+
+/// Report of BIOS/EC/WMI/kernel control interfaces detected on this host.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+#[serde(default)]
+pub struct BiosInterfaceReport {
+    pub legion_wmi_gamezone: bool,
+    pub legion_wmi_cpu_power: bool,
+    pub legion_wmi_gpu_power: bool,
+    pub legion_wmi_fan_method: bool,
+    pub legion_ec_hwmon: bool,
+    pub ideapad_acpi_vpc: bool,
+    pub acpi_platform_profile: bool,
+    pub intel_rapl_powercap: bool,
+    pub cpu_pstate_epp: bool,
+    pub acpi_dgpu_power_rail: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+#[serde(default)]
+pub struct StorageDriveInfo {
+    pub name: String,
+    pub model: String,
+    pub transport: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub size_gb: u64,
+    pub has_temp_sensor: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+#[serde(default)]
+pub struct BatteryHardwareInfo {
+    pub manufacturer: Option<String>,
+    pub model_name: Option<String>,
+    pub technology: Option<String>,
+    pub design_wh: Option<f32>,
+    pub full_wh: Option<f32>,
+    pub health_percent: Option<f32>,
+    pub cycle_count: Option<u32>,
+    pub charge_types: Vec<String>,
+    pub ac_adapter_online: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+#[serde(default)]
+pub struct PanelHardwareInfo {
+    pub connector: String,
+    pub connected: bool,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub edid_bytes: u32,
+    pub edid_valid: bool,
+    pub backlight_driver: Option<String>,
+}
+
+/// Comprehensive hardware and BIOS compatibility profile collected during `.deb` install.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+#[serde(default)]
+pub struct HardwareProfile {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub probed_at_ms: u64,
+    pub probe_source: String,
+    pub sys_vendor: String,
+    pub model_family: String,
+    pub product_name: String,
+    pub board_name: String,
+    pub bios_version: String,
+    pub bios_date: String,
+    pub kernel_version: String,
+    pub secure_boot_enabled: Option<bool>,
+    pub cpu_model: String,
+    pub cpu_logical_cores: u32,
+    pub cpu_pcores: u32,
+    pub cpu_ecores: u32,
+    pub cpufreq_driver: Option<String>,
+    pub ram_total_mb: u32,
+    pub ram_modules: Vec<String>,
+    pub storage_drives: Vec<StorageDriveInfo>,
+    pub battery_info: Option<BatteryHardwareInfo>,
+    pub igpu_model: Option<String>,
+    pub dgpu_model: Option<String>,
+    pub dgpu_pci_slot: Option<String>,
+    pub dgpu_root_port: Option<String>,
+    pub nvidia_driver_version: Option<String>,
+    pub internal_panel: Option<PanelHardwareInfo>,
+    pub thunderbolt_outputs: Vec<String>,
+    pub edid_antiflicker_guarded: bool,
+    pub bios_interfaces: BiosInterfaceReport,
+    pub features: BTreeMap<String, FeatureAvailability>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -367,8 +566,8 @@ impl Preset {
                 name: "Battery Saver".to_string(),
                 power_mode: PowerMode::Quiet,
                 soft_limits: Some(SoftLimits {
-                    cpu_pl1_w: 9,
-                    cpu_pl2_w: 15,
+                    cpu_pl1_w: 12,
+                    cpu_pl2_w: 18,
                     gpu_w: None,
                 }),
                 refresh_hz: 60,
@@ -407,7 +606,17 @@ pub struct DeviceState {
     #[serde(default)]
     pub gpu_mode: GpuWorkingMode,
     #[serde(default)]
+    pub runtime_gpu_mode: RuntimeGpuMode,
+    #[serde(default)]
+    pub gpu_vfs_locked: bool,
+    #[serde(default)]
+    pub active_gpu_leases: Vec<GpuLeaseInfo>,
+    #[serde(default)]
+    pub build_boost_active: bool,
+    #[serde(default)]
     pub dgpu_status: DgpuStatus,
     #[serde(default)]
     pub device_info: DeviceInfo,
+    #[serde(default)]
+    pub hardware_profile: Option<HardwareProfile>,
 }

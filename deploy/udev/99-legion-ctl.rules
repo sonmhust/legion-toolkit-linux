@@ -1,13 +1,16 @@
-# udev rules for legion-ctl
+# udev rules for LegionLinuxToolkit
 #
-# Installed by .deb to: /lib/udev/rules.d/99-legion-ctl.rules
-# (or by script to:     /etc/udev/rules.d/99-legion-ctl.rules)
+# Installed by .deb to: /lib/udev/rules.d/99-legion-linux-toolkit.rules
+# (or by script to:     /etc/udev/rules.d/99-legion-linux-toolkit.rules)
+#
+# Note: Keeps system group name `legion-ctl` for backwards compatibility with
+# existing user memberships and IPC socket permissions.
 #
 # Reload with:
 #   sudo udevadm control --reload-rules
 #   sudo udevadm trigger --subsystem-match=backlight --subsystem-match=hidraw --subsystem-match=power_supply --subsystem-match=leds
 
-# 1. Panel backlight brightness write access for unprivileged legion-gui
+# 1. Panel backlight brightness write access for unprivileged legion-toolkit-gui
 ACTION=="add|change", SUBSYSTEM=="backlight", RUN+="/usr/bin/chgrp legion-ctl /sys/class/backlight/%k/brightness", RUN+="/usr/bin/chmod 0664 /sys/class/backlight/%k/brightness"
 
 # 2. Keyboard backlight LED brightness write access (platform::kbd_backlight)
@@ -18,3 +21,11 @@ ACTION=="add|change", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="048d", GROUP="legio
 
 # 4. Battery charge_types sysfs attribute (Conservation / Rapid Charge / Standard)
 ACTION=="add|change", SUBSYSTEM=="power_supply", KERNEL=="BAT*", ATTR{charge_types}=="*", RUN+="/bin/chgrp legion-ctl /sys%p/charge_types", RUN+="/bin/chmod 0664 /sys%p/charge_types"
+
+# 5. Safe PCI runtime PM (RTD3 / D3cold) for NVIDIA dGPU (VGA/3D & Audio)
+#    Leaves all devices enumerated on the PCIe bus (never removes them).
+ACTION=="add|bind|change", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x03[0-9]*", TEST=="power/control", ATTR{power/control}="auto"
+ACTION=="add|bind|change", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x040300", TEST=="power/control", ATTR{power/control}="auto"
+
+# 6. Safe PCI runtime PM for Intel PEG1 parent PCIe root port 0000:00:01.0 (8086:460d)
+ACTION=="add|bind|change", SUBSYSTEM=="pci", KERNEL=="0000:00:01.0", ATTR{vendor}=="0x8086", ATTR{device}=="0x460d", TEST=="power/control", ATTR{power/control}="auto"

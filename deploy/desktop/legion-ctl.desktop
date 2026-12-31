@@ -1,27 +1,27 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=Legion Ctl
+Name=LegionLinuxToolkit
 GenericName=Lenovo Legion Hardware Control
-Comment=Lenovo Legion Hardware Control & Automation
-TryExec=/usr/bin/legion-gui
-Exec=/usr/bin/legion-gui
-Icon=legion-ctl
+Comment=Lenovo Legion Hardware Control, GPU Switching, Power Optimizer & Automation
+TryExec=/usr/bin/legion-toolkit-gui
+Exec=/usr/bin/legion-toolkit-gui
+Icon=legion-linux-toolkit
 Terminal=false
 Categories=System;Settings;HardwareSettings;
-Keywords=lenovo;legion;fan;power;thermal;battery;gpu;rgb;
+Keywords=lenovo;legion;fan;power;thermal;battery;gpu;rtd3;rgb;
 StartupNotify=true
-StartupWMClass=legion-gui
+StartupWMClass=legion-toolkit-gui
 Actions=Quiet;Balanced;Performance;
 
 [Desktop Action Quiet]
 Name=Set Quiet Mode
-Exec=/usr/bin/legion-cli power-mode set quiet
+Exec=/usr/bin/legion-toolkit-cli power-mode set quiet
 
 [Desktop Action Balanced]
 Name=Set Balanced Mode
-Exec=/usr/bin/legion-cli power-mode set balanced
+Exec=/usr/bin/legion-toolkit-cli power-mode set balanced
 
 [Desktop Action Performance]
 Name=Set Performance Mode
-Exec=/usr/bin/legion-cli power-mode set performance
+Exec=/usr/bin/legion-toolkit-cli power-mode set performance

@@ -16,7 +16,7 @@ fn main() -> ExitCode {
     let mut client = IpcClient::new(target);
 
     match commands::execute(cli.command, &mut client) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(err) => {
             eprintln!("legion-cli: {err}");
             ExitCode::from(1)

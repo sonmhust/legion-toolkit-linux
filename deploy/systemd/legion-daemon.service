@@ -1,22 +1,23 @@
-# systemd unit for legion-daemon (legion-ctl hardware control daemon)
+# systemd unit for legion-toolkit-daemon (LegionLinuxToolkit hardware control daemon)
 #
-# Installed by .deb to: /lib/systemd/system/legion-daemon.service
-# (or by script to:     /etc/systemd/system/legion-daemon.service)
+# Installed by .deb to: /lib/systemd/system/legion-linux-toolkit-daemon.service
+# Compatibility symlink: /lib/systemd/system/legion-daemon.service -> legion-linux-toolkit-daemon.service
+# (or by script to:     /etc/systemd/system/legion-linux-toolkit-daemon.service)
 #
 # To override the binary path, add CLI flags (e.g., --config, --model), or pass
 # environment variables without editing this unit directly, run:
-#   sudo systemctl edit legion-daemon.service
+#   sudo systemctl edit legion-linux-toolkit-daemon.service
 #
 # Example drop-in override:
 #   [Service]
 #   ExecStart=
-#   ExecStart=/usr/bin/legion-daemon --config /etc/legion-ctl/config.toml
+#   ExecStart=/usr/bin/legion-toolkit-daemon --config /etc/legion-linux-toolkit/config.toml
 #
 # You may also place optional environment overrides (such as LEGION_MODEL=...)
-# in /etc/legion-ctl/daemon.env.
+# in /etc/legion-linux-toolkit/daemon.env.
 
 [Unit]
-Description=Legion Ctl Hardware Control Daemon
+Description=LegionLinuxToolkit Hardware Control Daemon
 After=local-fs.target systemd-udevd.service systemd-udev-settle.service dbus.service
 Wants=systemd-udevd.service
 
@@ -25,18 +26,18 @@ Type=simple
 User=root
 Group=legion-ctl
 
-# Creates /run/legion-ctl (0750 root:legion-ctl), /var/lib/legion-ctl, and
-# /etc/legion-ctl automatically so unprivileged users in the `legion-ctl`
-# group can connect to /run/legion-ctl/daemon.sock (mode 0660).
-RuntimeDirectory=legion-ctl
+# Creates /run/legion-linux-toolkit (0750 root:legion-ctl), /var/lib/legion-linux-toolkit,
+# and /etc/legion-linux-toolkit automatically so unprivileged users in the `legion-ctl`
+# group can connect to the daemon IPC socket (mode 0660).
+RuntimeDirectory=legion-linux-toolkit legion-ctl
 RuntimeDirectoryMode=0750
-StateDirectory=legion-ctl
+StateDirectory=legion-linux-toolkit
 StateDirectoryMode=0750
-ConfigurationDirectory=legion-ctl
+ConfigurationDirectory=legion-linux-toolkit
 ConfigurationDirectoryMode=0750
 
-EnvironmentFile=-/etc/legion-ctl/daemon.env
-ExecStart=/usr/bin/legion-daemon
+EnvironmentFile=-/etc/legion-linux-toolkit/daemon.env
+ExecStart=/usr/bin/legion-toolkit-daemon
 
 KillSignal=SIGTERM
 TimeoutStopSec=10
@@ -45,6 +46,7 @@ RestartSec=3
 
 # Sensible sandboxing that preserves full read/write access to:
 #   - /sys/bus/platform/devices/*  (legion, PNP0C09:00, VPC2004:00)
+#   - /sys/bus/pci/devices/*       (dGPU PCIe runtime PM & root port control)
 #   - /sys/class/platform-profile/*
 #   - /sys/class/hwmon/*
 #   - /sys/class/powercap/*        (Intel RAPL)
@@ -52,16 +54,18 @@ RestartSec=3
 #   - /sys/devices/system/cpu/*    (CPU P-state / EPP / turbo)
 #   - /sys/firmware/efi/efivars/*  (Flip-to-Start UEFI NVRAM)
 #   - /dev/hidraw*                 (ITE 048d RGB keyboard HID)
-#   - /etc/legion-ctl, /var/lib/legion-ctl, /run/legion-ctl/daemon.sock
+#   - /etc/legion-linux-toolkit, /var/lib/legion-linux-toolkit, /run/legion-linux-toolkit
+#   - legacy paths: /etc/legion-ctl, /run/legion-ctl
 #
-# IMPORTANT: Keep ProtectKernelTunables=no and PrivateDevices=no so sysfs,
-# efivarfs, RAPL, platform-profile, and hidraw remain writable.
+# IMPORTANT: Keep ProtectKernelTunables=no, ProtectKernelModules=no (needed for
+# dGPU PCIe/module management), and PrivateDevices=no so sysfs, efivarfs, RAPL,
+# platform-profile, and hidraw remain writable.
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=no
 ProtectSystem=full
 ProtectKernelTunables=no
-ProtectKernelModules=yes
+ProtectKernelModules=no
 ProtectKernelLogs=yes
 ProtectControlGroups=yes
 NoNewPrivileges=no
@@ -69,7 +73,7 @@ LockPersonality=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 MemoryDenyWriteExecute=yes
-ReadWritePaths=/etc/legion-ctl /var/lib/legion-ctl /run/legion-ctl
+ReadWritePaths=/etc/legion-linux-toolkit /var/lib/legion-linux-toolkit /run/legion-linux-toolkit -/etc/legion-ctl -/run/legion-ctl
 
 [Install]
 WantedBy=multi-user.target

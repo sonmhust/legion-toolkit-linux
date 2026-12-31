@@ -86,27 +86,6 @@ struct CachedBatterySlow {
     cycle_count: Option<u32>,
 }
 
-#[derive(Debug, Clone, Default)]
-struct BatteryOptimizerSnapshot {
-    aspm_policy: Option<(PathBuf, String, bool)>,
-    nmi_watchdog: Option<(PathBuf, String)>,
-    dirty_writeback: Option<(PathBuf, String)>,
-    hwp_dynamic_boost: Option<(PathBuf, String)>,
-    epp_entries: Vec<(PathBuf, String, bool)>,
-    pcore_max_freq_entries: Vec<(PathBuf, String)>,
-}
-
-const BATTERY_PCORE_MAX_FREQ_KHZ: u64 = 2_000_000;
-
-#[derive(Debug, Clone)]
-struct CachedDgpuMetrics {
-    captured_at: Instant,
-    gpu_temp_c: Option<f32>,
-    gpu_w: Option<f32>,
-    pstate: Option<String>,
-    procs: Vec<DgpuProcess>,
-}
-
 #[derive(Debug, Default)]
 struct LinuxInternalState {
     last_rapl_energy_uj: Option<u64>,
@@ -120,9 +99,16 @@ struct LinuxInternalState {
     nvidia_default_pl_w: Option<u32>,
     cached_battery_fast: Option<(Instant, PowerSource, CachedBatteryFast)>,
     cached_battery_slow: Option<(Instant, PowerSource, CachedBatterySlow)>,
-    last_optimizer_state: Option<(PowerSource, PowerMode)>,
-    battery_optimizer_dirty: bool,
     cached_dgpu_metrics: Option<CachedDgpuMetrics>,
+}
+
+#[derive(Debug, Clone)]
+struct CachedDgpuMetrics {
+    captured_at: Instant,
+    gpu_temp_c: Option<f32>,
+    gpu_w: Option<f32>,
+    pstate: Option<String>,
+    procs: Vec<DgpuProcess>,
 }
 
 /// Real Linux hardware backend supporting Kernel 7.0+ (`lenovo-wmi-gamezone` +
@@ -139,7 +125,6 @@ pub struct LinuxBackend {
     capabilities: Capabilities,
     device_info: DeviceInfo,
     rapl_snapshot: RaplSnapshot,
-    optimizer_snapshot: BatteryOptimizerSnapshot,
     state: Mutex<LinuxInternalState>,
 }
 
@@ -195,7 +180,6 @@ impl LinuxBackend {
         };
 
         let rapl_snapshot = snapshot_power_limits(&paths);
-        let optimizer_snapshot = snapshot_battery_optimizer(&root);
         let (battery_cache_ttl, battery_slow_cache_ttl) = if allow_external_commands {
             (Duration::from_secs(5), Duration::from_secs(60))
         } else {
@@ -211,21 +195,20 @@ impl LinuxBackend {
             capabilities,
             device_info,
             rapl_snapshot,
-            optimizer_snapshot,
             state: Mutex::new(LinuxInternalState::default()),
         })
     }
 
-    /// Marks battery optimizer knobs dirty and immediately re-applies for the current
-    /// power source & mode (e.g. after system resume when the kernel may reset sysfs).
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Invalidates cached battery readings (e.g. after system resume).
+    /// CPU/ASPM/USB/PCI/Wi-Fi/Sound knobs are owned exclusively by `PowerOptimizerController`.
     pub fn reapply_battery_optimizer(&self) {
-        let (power_source, _) = self.read_power_source();
-        let power_mode = self.power_mode().unwrap_or(PowerMode::Balanced);
         if let Ok(mut state) = self.state.lock() {
-            state.battery_optimizer_dirty = true;
             state.cached_battery_fast = None;
             state.cached_battery_slow = None;
-            self.apply_battery_optimizer_locked(&mut state, power_source, power_mode);
         }
     }
 
@@ -288,74 +271,6 @@ impl LinuxBackend {
                 );
             }
         }
-
-        if let Ok(mut state) = self.state.lock() {
-            state.battery_optimizer_dirty = true;
-            self.apply_battery_optimizer_locked(
-                &mut state,
-                PowerSource::AcFull,
-                PowerMode::Balanced,
-            );
-        }
-    }
-
-    fn apply_battery_optimizer_locked(
-        &self,
-        state: &mut LinuxInternalState,
-        power_source: PowerSource,
-        power_mode: PowerMode,
-    ) {
-        if !state.battery_optimizer_dirty
-            && state.last_optimizer_state == Some((power_source, power_mode))
-        {
-            return;
-        }
-        let on_battery = power_source == PowerSource::Battery;
-        let low_power_epp = on_battery || power_mode == PowerMode::Quiet;
-        let snap = &self.optimizer_snapshot;
-
-        if let Some((ref path, ref original, has_powersupersave)) = snap.aspm_policy {
-            let target = if on_battery && has_powersupersave {
-                "powersupersave"
-            } else {
-                original.as_str()
-            };
-            let _ = Self::write_sysfs(path, target);
-        }
-        if let Some((ref path, ref original)) = snap.nmi_watchdog {
-            let target = if on_battery { "0" } else { original.as_str() };
-            let _ = Self::write_sysfs(path, target);
-        }
-        if let Some((ref path, ref original)) = snap.dirty_writeback {
-            let target = if on_battery { "1500" } else { original.as_str() };
-            let _ = Self::write_sysfs(path, target);
-        }
-        if let Some((ref path, ref original)) = snap.hwp_dynamic_boost {
-            let target = if on_battery { "0" } else { original.as_str() };
-            let _ = Self::write_sysfs(path, target);
-        }
-        for (path, ac_restore, has_power) in &snap.epp_entries {
-            let target = if low_power_epp && *has_power {
-                "power"
-            } else {
-                ac_restore.as_str()
-            };
-            let _ = Self::write_sysfs(path, target);
-        }
-        for (path, ac_restore) in &snap.pcore_max_freq_entries {
-            let target = if on_battery {
-                match ac_restore.parse::<u64>() {
-                    Ok(orig) => orig.min(BATTERY_PCORE_MAX_FREQ_KHZ).to_string(),
-                    Err(_) => ac_restore.clone(),
-                }
-            } else {
-                ac_restore.clone()
-            };
-            let _ = Self::write_sysfs(path, &target);
-        }
-
-        state.last_optimizer_state = Some((power_source, power_mode));
-        state.battery_optimizer_dirty = false;
     }
 
     fn read_power_source(&self) -> (PowerSource, Option<bool>) {
@@ -954,7 +869,6 @@ impl HardwareBackend for LinuxBackend {
         let gpu_temp_c = ec_gpu_temp_c.or(nvidia_temp_c);
 
         let power_mode = self.power_mode().unwrap_or(PowerMode::Balanced);
-        self.apply_battery_optimizer_locked(&mut state, power_source, power_mode);
 
         // Battery telemetry (cached on real Linux to avoid 13ms ACPI EC _BST stalls on every 1s poll;
         // invalidated immediately on power source changes or resume).
@@ -2206,138 +2120,6 @@ fn read_coretemp_package_c(coretemp_dir: &Path) -> Option<f32> {
     read_i64(&coretemp_dir.join("temp1_input")).map(|mc| (mc as f32) / 1000.0)
 }
 
-fn parse_bracketed_choice(raw: &str) -> (Option<String>, bool) {
-    let mut active = None;
-    let mut has_powersupersave = false;
-    for tok in raw.split_whitespace() {
-        let clean = if let Some(inner) = tok.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            active = Some(inner.to_string());
-            inner
-        } else {
-            tok
-        };
-        if clean == "powersupersave" {
-            has_powersupersave = true;
-        }
-    }
-    (active, has_powersupersave)
-}
-
-fn snapshot_battery_optimizer(root: &Path) -> BatteryOptimizerSnapshot {
-    let aspm_path = join_root(root, "/sys/module/pcie_aspm/parameters/policy");
-    let aspm_policy = read_trimmed(&aspm_path).and_then(|raw| {
-        let (active, has_pss) = parse_bracketed_choice(&raw);
-        active.map(|orig| (aspm_path, orig, has_pss))
-    });
-
-    let nmi_path = join_root(root, "/proc/sys/kernel/nmi_watchdog");
-    let nmi_watchdog = read_trimmed(&nmi_path)
-        .filter(|s| !s.is_empty())
-        .map(|orig| (nmi_path, orig));
-
-    let dirty_path = join_root(root, "/proc/sys/vm/dirty_writeback_centisecs");
-    let dirty_writeback = read_trimmed(&dirty_path)
-        .filter(|s| !s.is_empty())
-        .map(|orig| (dirty_path, orig));
-
-    let hwp_path = join_root(root, "/sys/devices/system/cpu/intel_pstate/hwp_dynamic_boost");
-    let hwp_dynamic_boost = read_trimmed(&hwp_path)
-        .filter(|s| !s.is_empty())
-        .map(|orig| {
-            // If daemon started while on battery (hwp_dynamic_boost=0), still restore 1 on AC.
-            let ac_restore = if orig == "0" {
-                "1".to_string()
-            } else {
-                orig
-            };
-            (hwp_path, ac_restore)
-        });
-
-    let mut epp_entries = Vec::new();
-    for cpu_dir in sorted_dir_entries(&join_root(root, "/sys/devices/system/cpu")) {
-        let Some(name) = cpu_dir.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        let Some(rest) = name.strip_prefix("cpu") else {
-            continue;
-        };
-        if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-        let epp_path = cpu_dir.join("cpufreq/energy_performance_preference");
-        let Some(raw_orig) = read_trimmed(&epp_path).filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        let avail_path = cpu_dir.join("cpufreq/energy_performance_available_preferences");
-        let avail = read_trimmed(&avail_path).unwrap_or_default();
-        let has_power = avail.split_whitespace().any(|t| t == "power");
-        let has_bal_perf = avail.split_whitespace().any(|t| t == "balance_performance");
-        let ac_restore = if raw_orig == "power" && has_bal_perf {
-            "balance_performance".to_string()
-        } else {
-            raw_orig
-        };
-        epp_entries.push((epp_path, ac_restore, has_power));
-    }
-
-    let pcore_max_freq_entries = read_trimmed(&join_root(root, "/sys/devices/cpu_core/cpus"))
-        .map(|spec| parse_cpu_list(&spec))
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|cpu_id| {
-            let path = join_root(
-                root,
-                &format!("/sys/devices/system/cpu/cpu{cpu_id}/cpufreq/scaling_max_freq"),
-            );
-            let hw_max_path = join_root(
-                root,
-                &format!("/sys/devices/system/cpu/cpu{cpu_id}/cpufreq/cpuinfo_max_freq"),
-            );
-            // Prefer hardware cpuinfo_max_freq so starting the daemon while TLP has
-            // no_turbo=1 (scaling_max_freq=2.3GHz) never poisons the AC restore ceiling.
-            let ac_restore = read_trimmed(&hw_max_path)
-                .filter(|s| s.parse::<u64>().is_ok())
-                .or_else(|| read_trimmed(&path).filter(|s| s.parse::<u64>().is_ok()))?;
-            if !path.exists() {
-                return None;
-            }
-            Some((path, ac_restore))
-        })
-        .collect();
-
-    BatteryOptimizerSnapshot {
-        aspm_policy,
-        nmi_watchdog,
-        dirty_writeback,
-        hwp_dynamic_boost,
-        epp_entries,
-        pcore_max_freq_entries,
-    }
-}
-
-fn parse_cpu_list(spec: &str) -> Vec<u32> {
-    let mut out = Vec::new();
-    for part in spec.split(',') {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        if let Some((start_s, end_s)) = part.split_once('-') {
-            if let (Ok(start), Ok(end)) = (
-                start_s.trim().parse::<u32>(),
-                end_s.trim().parse::<u32>(),
-            ) {
-                if start <= end && end.saturating_sub(start) < 1024 {
-                    out.extend(start..=end);
-                }
-            }
-        } else if let Ok(id) = part.parse::<u32>() {
-            out.push(id);
-        }
-    }
-    out
-}
-
 fn read_pci_driver_name(pci_dir: &Path) -> Option<String> {
     let target = fs::read_link(pci_dir.join("driver")).ok()?;
     target
@@ -3115,8 +2897,8 @@ mod tests {
     }
 
     #[test]
-    fn battery_optimizer_applies_zero_lag_tweaks_on_battery_and_restores_on_ac() {
-        let sysfs = MockSysfsGuard::new("bat_opt");
+    fn linux_backend_does_not_overwrite_power_optimizer_knobs() {
+        let sysfs = MockSysfsGuard::new("no_opt_conflict");
         sysfs.populate_j2cn_kernel7(false, None);
         sysfs.write(
             "/sys/module/pcie_aspm/parameters/policy",
@@ -3129,19 +2911,7 @@ mod tests {
             "/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq",
             "4600000\n",
         );
-        sysfs.write(
-            "/sys/devices/system/cpu/cpu1/cpufreq/scaling_max_freq",
-            "4600000\n",
-        );
-        sysfs.write(
-            "/sys/devices/system/cpu/cpu12/cpufreq/scaling_max_freq",
-            "3500000\n",
-        );
         sysfs.write("/sys/devices/system/cpu/intel_pstate/hwp_dynamic_boost", "1\n");
-        sysfs.write(
-            "/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_available_preferences",
-            "default performance balance_performance balance_power power\n",
-        );
         sysfs.write(
             "/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference",
             "balance_performance\n",
@@ -3149,54 +2919,10 @@ mod tests {
 
         let backend = LinuxBackend::with_root(sysfs.root.clone()).unwrap();
 
-        // Switch to Battery -> all 5 knobs move to zero-lag power-saving settings.
+        // Reading telemetry on battery must NOT fight PowerOptimizerController.
         sysfs.write("/sys/class/power_supply/ADP0/online", "0\n");
         let t_bat = backend.read_telemetry().unwrap();
         assert_eq!(t_bat.power_source, PowerSource::Battery);
-        assert_eq!(
-            sysfs.read("/sys/module/pcie_aspm/parameters/policy"),
-            "powersupersave"
-        );
-        assert_eq!(sysfs.read("/proc/sys/kernel/nmi_watchdog"), "0");
-        assert_eq!(sysfs.read("/proc/sys/vm/dirty_writeback_centisecs"), "1500");
-        assert_eq!(
-            sysfs.read("/sys/devices/system/cpu/intel_pstate/hwp_dynamic_boost"),
-            "0"
-        );
-        assert_eq!(
-            sysfs.read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"),
-            "2000000"
-        );
-        assert_eq!(
-            sysfs.read("/sys/devices/system/cpu/cpu1/cpufreq/scaling_max_freq"),
-            "2000000"
-        );
-        assert_eq!(
-            sysfs.read("/sys/devices/system/cpu/cpu12/cpufreq/scaling_max_freq"),
-            "3500000"
-        );
-        assert_eq!(
-            sysfs.read("/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference"),
-            "power"
-        );
-
-        // Simulate kernel resetting knobs on resume -> reapply_battery_optimizer restores them.
-        sysfs.write("/proc/sys/kernel/nmi_watchdog", "1\n");
-        backend.reapply_battery_optimizer();
-        assert_eq!(sysfs.read("/proc/sys/kernel/nmi_watchdog"), "0");
-
-        // Switch back to AC (Balanced) -> all 5 knobs restore cleanly.
-        sysfs.write("/sys/class/power_supply/ADP0/online", "1\n");
-        sysfs.write(
-            "/sys/class/platform-profile/platform-profile-0/profile",
-            "balanced\n",
-        );
-        let t_ac = backend.read_telemetry().unwrap();
-        assert_ne!(t_ac.power_source, PowerSource::Battery);
-        assert_eq!(
-            sysfs.read("/sys/module/pcie_aspm/parameters/policy"),
-            "default"
-        );
         assert_eq!(sysfs.read("/proc/sys/kernel/nmi_watchdog"), "1");
         assert_eq!(sysfs.read("/proc/sys/vm/dirty_writeback_centisecs"), "500");
         assert_eq!(
@@ -3208,21 +2934,13 @@ mod tests {
             "4600000"
         );
         assert_eq!(
-            sysfs.read("/sys/devices/system/cpu/cpu1/cpufreq/scaling_max_freq"),
-            "4600000"
-        );
-        assert_eq!(
-            sysfs.read("/sys/devices/system/cpu/cpu12/cpufreq/scaling_max_freq"),
-            "3500000"
-        );
-        assert_eq!(
             sysfs.read("/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference"),
             "balance_performance"
         );
     }
 
     #[test]
-    fn restore_ec_defaults_for_shutdown_resets_fan_flags_toggles_mode_and_restores_pcores() {
+    fn restore_ec_defaults_for_shutdown_resets_fan_flags_and_toggles_mode_to_balanced() {
         let sysfs = MockSysfsGuard::new("shutdown_ec_reset");
         sysfs.populate_j2cn_kernel7(true, None);
         sysfs.write("/sys/bus/platform/devices/legion/fan_fullspeed", "1\n");
@@ -3232,27 +2950,10 @@ mod tests {
             "/sys/class/platform-profile/platform-profile-0/profile",
             "custom\n",
         );
-        sysfs.write("/sys/devices/cpu_core/cpus", "0-1\n");
-        sysfs.write(
-            "/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq",
-            "4600000\n",
-        );
-        sysfs.write(
-            "/sys/devices/system/cpu/cpu1/cpufreq/scaling_max_freq",
-            "4600000\n",
-        );
 
         let backend = LinuxBackend::with_root(sysfs.root.clone()).unwrap();
-        // Switch to battery first so P-cores are capped to 2.0 GHz.
-        sysfs.write("/sys/class/power_supply/ADP0/online", "0\n");
-        let _ = backend.read_telemetry().unwrap();
-        assert_eq!(
-            sysfs.read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"),
-            "2000000"
-        );
 
-        // Shutdown cleanup should restore factory EC fan flags, reset mode Custom -> Quiet -> Balanced,
-        // and restore P-core max freq to 4.6 GHz.
+        // Shutdown cleanup restores factory EC fan flags and resets mode Custom -> Quiet -> Balanced.
         backend.restore_ec_defaults_for_shutdown();
 
         assert_eq!(sysfs.read("/sys/bus/platform/devices/legion/fan_fullspeed"), "0");
@@ -3265,21 +2966,12 @@ mod tests {
             sysfs.read("/sys/class/platform-profile/platform-profile-0/profile"),
             "balanced"
         );
-        assert_eq!(
-            sysfs.read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"),
-            "4600000"
-        );
-        assert_eq!(
-            sysfs.read("/sys/devices/system/cpu/cpu1/cpufreq/scaling_max_freq"),
-            "4600000"
-        );
     }
 
     #[test]
-    fn daemon_started_on_battery_with_throttled_rapl_and_no_turbo_still_restores_full_ac() {
+    fn daemon_started_on_battery_with_throttled_rapl_still_restores_full_ac_rapl() {
         let sysfs = MockSysfsGuard::new("start_on_bat_restore_ac");
         sysfs.populate_j2cn_kernel7(true, None);
-        // Simulate daemon restarting while on Battery (RAPL already capped 6W/9W, TLP no_turbo=1).
         sysfs.write("/sys/class/power_supply/ADP0/online", "0\n");
         sysfs.write("/sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw", "6000000\n");
         sysfs.write("/sys/class/powercap/intel-rapl:0/constraint_0_max_power_uw", "45000000\n");
@@ -3289,19 +2981,11 @@ mod tests {
         sysfs.write("/sys/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw", "9000000\n");
         sysfs.write("/sys/bus/platform/devices/legion/cpu_longterm_powerlimit", "60\n");
         sysfs.write("/sys/bus/platform/devices/legion/cpu_shortterm_powerlimit", "135\n");
-        sysfs.write("/sys/devices/cpu_core/cpus", "0-1\n");
-        sysfs.write("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq", "4600000\n");
-        sysfs.write("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq", "2300000\n");
-        sysfs.write("/sys/devices/system/cpu/cpu1/cpufreq/cpuinfo_max_freq", "4600000\n");
-        sysfs.write("/sys/devices/system/cpu/cpu1/cpufreq/scaling_max_freq", "2300000\n");
-        sysfs.write("/sys/devices/system/cpu/intel_pstate/hwp_dynamic_boost", "0\n");
 
         let backend = LinuxBackend::with_root(sysfs.root.clone()).unwrap();
 
-        // Plug in AC and clear soft limits -> must restore full 60W/135W, 4.6 GHz, and HWP boost=1.
         sysfs.write("/sys/class/power_supply/ADP0/online", "1\n");
         backend.clear_soft_limits().unwrap();
-        let _ = backend.read_telemetry().unwrap();
 
         assert_eq!(
             sysfs.read("/sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw"),
@@ -3310,14 +2994,6 @@ mod tests {
         assert_eq!(
             sysfs.read("/sys/class/powercap/intel-rapl:0/constraint_1_power_limit_uw"),
             "135000000"
-        );
-        assert_eq!(
-            sysfs.read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"),
-            "4600000"
-        );
-        assert_eq!(
-            sysfs.read("/sys/devices/system/cpu/intel_pstate/hwp_dynamic_boost"),
-            "1"
         );
     }
 }

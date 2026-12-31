@@ -228,7 +228,7 @@ async fn e2e_power_transitions_debounce_battery_lock_and_parked_custom_quirk() {
 
     // 1. Handshake and initial state
     let hello: HelloInfo = client.call("hello", serde_json::Value::Null).await;
-    assert_eq!(hello.protocol_version, 1);
+    assert_eq!(hello.protocol_version, legion_core::PROTOCOL_VERSION);
     assert_eq!(hello.backend, "mock");
     assert!(hello.capabilities.custom_mode);
 
@@ -1023,4 +1023,143 @@ async fn e2e_model_name_gpu_mode_unified_ac_automation_and_battery_custom_skip()
     let _ = shutdown_tx.send(true);
     let _ = poll_h.await;
     let _ = ipc_h.await;
+}
+
+#[tokio::test]
+async fn e2e_v1_1_runtime_gpu_leases_build_boost_hardware_profile_and_optimizer() {
+    use legion_core::{
+        AcquireGpuLeaseResult, BuildBoostResult, GpuAppProfile, HardwareProfileResult,
+        RuntimeGpuMode, RuntimeGpuModeResult, IPC_METHOD_ACQUIRE_GPU_LEASE,
+        IPC_METHOD_APPLY_POWER_OPTIMIZER, IPC_METHOD_GET_HARDWARE_PROFILE,
+        IPC_METHOD_LIST_GPU_APPS, IPC_METHOD_RELEASE_GPU_LEASE, IPC_METHOD_REPROBE_HARDWARE,
+        IPC_METHOD_SET_BUILD_BOOST, IPC_METHOD_SET_GPU_APPS, IPC_METHOD_SET_RUNTIME_GPU_MODE,
+    };
+
+    let daemon = TestServer::start("v1_1_ipc").await;
+    let mut client = TestClient::connect(daemon.addr).await;
+    let _: serde_json::Value = client
+        .call("subscribe", serde_json::json!({ "interval_ms": 100 }))
+        .await;
+
+    // 1. Hardware profile get & reprobe
+    let hw: HardwareProfileResult = client
+        .call(IPC_METHOD_GET_HARDWARE_PROFILE, serde_json::Value::Null)
+        .await;
+    assert_eq!(hw.profile.features.len(), 30);
+    let reprobed: HardwareProfileResult = client
+        .call(IPC_METHOD_REPROBE_HARDWARE, serde_json::Value::Null)
+        .await;
+    assert_eq!(reprobed.profile.features.len(), 30);
+    assert_eq!(reprobed.profile.probe_source, "mock_reprobe");
+
+    // 2. GPU apps list/set roundtrip
+    let apps_empty: Vec<GpuAppProfile> = client
+        .call(IPC_METHOD_LIST_GPU_APPS, serde_json::Value::Null)
+        .await;
+    assert!(apps_empty.is_empty());
+
+    let apps = vec![GpuAppProfile {
+        app_id: "blender".to_string(),
+        name: "Blender".to_string(),
+        exec_preview: "legion-gpu-run --app blender blender".to_string(),
+        desktop_file: None,
+        custom_binary: None,
+        enabled: true,
+    }];
+    let saved: Vec<GpuAppProfile> = client
+        .call(IPC_METHOD_SET_GPU_APPS, serde_json::json!({ "apps": apps }))
+        .await;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].app_id, "blender");
+
+    // 3. Default Hybrid stays VFS-locked when idle; rejects unknown app, grants configured app
+    let init_state: DeviceState = client.call("get_state", serde_json::Value::Null).await;
+    assert_eq!(init_state.runtime_gpu_mode, RuntimeGpuMode::Hybrid);
+    assert!(init_state.gpu_vfs_locked);
+
+    let denied: AcquireGpuLeaseResult = client
+        .call(
+            IPC_METHOD_ACQUIRE_GPU_LEASE,
+            serde_json::json!({ "app_id": "firefox", "pid": std::process::id() }),
+        )
+        .await;
+    assert!(!denied.granted);
+
+    let granted: AcquireGpuLeaseResult = client
+        .call(
+            IPC_METHOD_ACQUIRE_GPU_LEASE,
+            serde_json::json!({ "app_id": "blender", "pid": std::process::id() }),
+        )
+        .await;
+    assert!(granted.granted);
+    let lease_id = granted.lease.unwrap().lease_id;
+    client
+        .wait_for_event(Duration::from_secs(2), |ev| {
+            matches!(
+                ev,
+                IpcEvent::RuntimeGpuModeChanged {
+                    mode: RuntimeGpuMode::Hybrid,
+                    vfs_locked: false,
+                    ..
+                }
+            )
+        })
+        .await;
+
+    let rel_resp: serde_json::Value = client
+        .call(
+            IPC_METHOD_RELEASE_GPU_LEASE,
+            serde_json::json!({ "lease_id": lease_id }),
+        )
+        .await;
+    assert_eq!(rel_resp["released"], true);
+    assert_eq!(rel_resp["vfs_locked"], true);
+
+    // 4. IntegratedOnly locks and rejects cli: leases
+    let igpu_res: RuntimeGpuModeResult = client
+        .call(
+            IPC_METHOD_SET_RUNTIME_GPU_MODE,
+            serde_json::json!({ "mode": RuntimeGpuMode::IntegratedOnly }),
+        )
+        .await;
+    assert_eq!(igpu_res.mode, RuntimeGpuMode::IntegratedOnly);
+    assert!(igpu_res.vfs_locked);
+    let igpu_denied: AcquireGpuLeaseResult = client
+        .call(
+            IPC_METHOD_ACQUIRE_GPU_LEASE,
+            serde_json::json!({ "app_id": "cli:vkcube", "pid": std::process::id() }),
+        )
+        .await;
+    assert!(!igpu_denied.granted);
+
+    // 5. Build boost enable/disable & apply_power_optimizer
+    let boost_on: BuildBoostResult = client
+        .call(
+            IPC_METHOD_SET_BUILD_BOOST,
+            serde_json::json!({ "active": true, "duration_secs": 300 }),
+        )
+        .await;
+    assert!(boost_on.active);
+    assert!(boost_on.expires_at_ms.is_some());
+    client
+        .wait_for_event(Duration::from_secs(2), |ev| {
+            matches!(ev, IpcEvent::BuildBoostChanged { active: true, .. })
+        })
+        .await;
+
+    let boost_off: BuildBoostResult = client
+        .call(
+            IPC_METHOD_SET_BUILD_BOOST,
+            serde_json::json!({ "active": false }),
+        )
+        .await;
+    assert!(!boost_off.active);
+
+    let opt_out: CommandOutcome = client
+        .call(IPC_METHOD_APPLY_POWER_OPTIMIZER, serde_json::Value::Null)
+        .await;
+    assert!(!opt_out.state.build_boost_active);
+
+    drop(client);
+    daemon.stop().await;
 }

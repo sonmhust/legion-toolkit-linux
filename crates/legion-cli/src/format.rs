@@ -2,8 +2,9 @@ use std::fmt::Write as _;
 
 use legion_core::{
     AppConfig, AutomationTrigger, Capabilities, DeviceState, DgpuPowerState, DiagnosticsBundle,
-    GpuWorkingMode, KeyboardBacklight, PolicyWarning, PowerMode, PowerSource, Preset, PresetId,
-    QuickAction, SoftLimits, Telemetry, ToggleStates,
+    GpuAppProfile, GpuWorkingMode, HardwareProfile, KeyboardBacklight, PolicyWarning, PowerMode,
+    PowerOptimizerConfig, PowerRoleTuning, PowerSource, Preset, PresetId, QuickAction,
+    RuntimeGpuMode, RuntimeGpuModeResult, SoftLimits, Telemetry, ToggleStates,
 };
 
 use crate::cli::{preset_slug, ALL_TOGGLES};
@@ -39,6 +40,14 @@ pub fn gpu_mode_label(mode: GpuWorkingMode) -> &'static str {
         GpuWorkingMode::Hybrid => "Hybrid",
         GpuWorkingMode::HybridIgpuOnly => "iGPU Only",
         GpuWorkingMode::DedicatedGpu => "Dedicated GPU",
+    }
+}
+
+pub fn runtime_gpu_mode_label(mode: RuntimeGpuMode) -> &'static str {
+    match mode {
+        RuntimeGpuMode::IntegratedOnly => "Integrated Only",
+        RuntimeGpuMode::Hybrid => "Hybrid (Per-App)",
+        RuntimeGpuMode::DedicatedOffload => "Dedicated Offload",
     }
 }
 
@@ -432,6 +441,274 @@ pub fn format_diagnostics(bundle: &DiagnosticsBundle) -> String {
     out
 }
 
+pub fn format_runtime_gpu_mode_result(result: &RuntimeGpuModeResult) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "Runtime GPU Mode: {} ({})",
+        runtime_gpu_mode_label(result.mode),
+        result.mode.as_slug()
+    );
+    let _ = writeln!(
+        out,
+        "VFS Lock:         {}",
+        if result.vfs_locked {
+            "locked (0600 root:root)"
+        } else {
+            "unlocked"
+        }
+    );
+    let _ = writeln!(
+        out,
+        "dGPU State:       {}",
+        dgpu_state_label(result.dgpu_status.state)
+    );
+    let _ = writeln!(out, "Active Leases:    {}", result.active_leases.len());
+    out
+}
+
+pub fn format_gpu_apps(apps: &[GpuAppProfile]) -> String {
+    if apps.is_empty() {
+        return "No GPU offload app profiles configured.\n".to_string();
+    }
+    let mut out = String::new();
+    for app in apps {
+        let status = if app.enabled { "enabled" } else { "disabled" };
+        let exec = app
+            .custom_binary
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(app.exec_preview.as_str());
+        if exec.is_empty() {
+            let _ = writeln!(out, "{:<24} {:<10} {}", app.app_id, status, app.name);
+        } else {
+            let _ = writeln!(
+                out,
+                "{:<24} {:<10} {} ({exec})",
+                app.app_id, status, app.name
+            );
+        }
+    }
+    out
+}
+
+fn format_role_tuning(label: &str, tuning: &PowerRoleTuning) -> String {
+    let pcore = match tuning.pcore_max_freq_mhz {
+        Some(mhz) => format!("{mhz} MHz"),
+        None => "unlimited".to_string(),
+    };
+    format!(
+        "{label}:\n  turbo={}  epp={}  max_perf={}%  pcore_cap={pcore}  hwp_boost={}\n  wifi_ps={}  sound_ps={}s  aspm={}  pci_pm_auto={}  usb_suspend={}  disk_pm={}\n  dirty_writeback={}cs  nmi_watchdog_off={}\n",
+        if tuning.cpu_turbo_enabled { "on" } else { "off" },
+        tuning.cpu_epp.as_sysfs(),
+        tuning.cpu_max_perf_pct,
+        if tuning.hwp_dynamic_boost { "on" } else { "off" },
+        if tuning.wifi_power_save { "on" } else { "off" },
+        tuning.sound_power_save_sec,
+        tuning.pcie_aspm.as_sysfs(),
+        if tuning.pci_runtime_pm_auto { "on" } else { "off" },
+        if tuning.usb_autosuspend { "on" } else { "off" },
+        if tuning.sata_nvme_power_save { "on" } else { "off" },
+        tuning.dirty_writeback_centisecs,
+        if tuning.disable_nmi_watchdog { "yes" } else { "no" },
+    )
+}
+
+pub fn format_power_optimizer_status(cfg: &PowerOptimizerConfig, state: &DeviceState) -> String {
+    let mut out = String::new();
+    let role = if state.telemetry.power_source.is_ac() {
+        "AC"
+    } else {
+        "Battery"
+    };
+    let _ = writeln!(
+        out,
+        "Power Optimizer:  {}",
+        if cfg.enabled { "enabled" } else { "disabled" }
+    );
+    let _ = writeln!(
+        out,
+        "Active Role:      {role} ({})",
+        power_source_label(state.telemetry.power_source)
+    );
+    let _ = writeln!(
+        out,
+        "Build Boost:      {} (battery ceiling: {}%)",
+        if state.build_boost_active {
+            "active"
+        } else {
+            "inactive"
+        },
+        cfg.build_boost_battery_pct
+    );
+    out.push_str(&format_role_tuning("AC Profile", &cfg.ac));
+    out.push_str(&format_role_tuning("Battery Profile", &cfg.battery));
+    out
+}
+
+fn yes_no(val: bool) -> &'static str {
+    if val {
+        "yes"
+    } else {
+        "no"
+    }
+}
+
+pub fn format_hardware_profile(profile: &HardwareProfile) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "System:           {} {} ({})",
+        profile.sys_vendor, profile.model_family, profile.product_name
+    );
+    let _ = writeln!(out, "Board:            {}", profile.board_name);
+    let _ = writeln!(
+        out,
+        "BIOS:             {} ({})",
+        profile.bios_version, profile.bios_date
+    );
+    let _ = writeln!(out, "Kernel:           {}", profile.kernel_version);
+    let sb = match profile.secure_boot_enabled {
+        Some(true) => "enabled",
+        Some(false) => "disabled",
+        None => "unknown",
+    };
+    let _ = writeln!(out, "Secure Boot:      {sb}");
+    let _ = writeln!(out, "Probe Source:     {}", profile.probe_source);
+    let _ = writeln!(
+        out,
+        "CPU:              {} ({} logical, {}P/{}E, driver: {})",
+        profile.cpu_model,
+        profile.cpu_logical_cores,
+        profile.cpu_pcores,
+        profile.cpu_ecores,
+        profile.cpufreq_driver.as_deref().unwrap_or("unknown")
+    );
+    let _ = writeln!(out, "RAM:              {} MiB", profile.ram_total_mb);
+    if !profile.storage_drives.is_empty() {
+        out.push_str("Storage:\n");
+        for d in &profile.storage_drives {
+            let _ = writeln!(
+                out,
+                "  - {} ({}, {} {} GB, temp sensor: {})",
+                d.name,
+                d.model,
+                d.transport,
+                d.size_gb,
+                yes_no(d.has_temp_sensor)
+            );
+        }
+    }
+    if let Some(ref bat) = profile.battery_info {
+        let health = bat
+            .health_percent
+            .map(|h| format!("{h:.1}%"))
+            .unwrap_or_else(|| "unknown".to_string());
+        let cycles = bat
+            .cycle_count
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+        let _ = writeln!(
+            out,
+            "Battery:          {} (health {health}, cycles {cycles})",
+            bat.model_name.as_deref().unwrap_or("unknown")
+        );
+    }
+    let _ = writeln!(
+        out,
+        "iGPU:             {}",
+        profile.igpu_model.as_deref().unwrap_or("none")
+    );
+    let _ = writeln!(
+        out,
+        "dGPU:             {} (slot: {}, root: {}, driver: {})",
+        profile.dgpu_model.as_deref().unwrap_or("none"),
+        profile.dgpu_pci_slot.as_deref().unwrap_or("n/a"),
+        profile.dgpu_root_port.as_deref().unwrap_or("n/a"),
+        profile.nvidia_driver_version.as_deref().unwrap_or("n/a")
+    );
+    if let Some(ref panel) = profile.internal_panel {
+        let _ = writeln!(
+            out,
+            "Internal Panel:   {} (connected: {}, EDID {}B valid: {}, backlight: {})",
+            panel.connector,
+            yes_no(panel.connected),
+            panel.edid_bytes,
+            yes_no(panel.edid_valid),
+            panel.backlight_driver.as_deref().unwrap_or("none")
+        );
+    }
+    if !profile.thunderbolt_outputs.is_empty() {
+        let _ = writeln!(
+            out,
+            "TB/DP Outputs:    {}",
+            profile.thunderbolt_outputs.join(", ")
+        );
+    }
+    let _ = writeln!(
+        out,
+        "EDID AntiFlicker: {}",
+        if profile.edid_antiflicker_guarded {
+            "guarded"
+        } else {
+            "not installed"
+        }
+    );
+
+    let b = &profile.bios_interfaces;
+    out.push_str("BIOS Interfaces:\n");
+    for (label, present) in [
+        ("legion_wmi_gamezone", b.legion_wmi_gamezone),
+        ("legion_wmi_cpu_power", b.legion_wmi_cpu_power),
+        ("legion_wmi_gpu_power", b.legion_wmi_gpu_power),
+        ("legion_wmi_fan_method", b.legion_wmi_fan_method),
+        ("legion_ec_hwmon", b.legion_ec_hwmon),
+        ("ideapad_acpi_vpc", b.ideapad_acpi_vpc),
+        ("acpi_platform_profile", b.acpi_platform_profile),
+        ("intel_rapl_powercap", b.intel_rapl_powercap),
+        ("cpu_pstate_epp", b.cpu_pstate_epp),
+        ("acpi_dgpu_power_rail", b.acpi_dgpu_power_rail),
+    ] {
+        let _ = writeln!(out, "  - {label:<24} {}", if present { "yes" } else { "no" });
+    }
+
+    let supported: Vec<&str> = profile
+        .features
+        .iter()
+        .filter_map(|(k, v)| v.supported.then_some(k.as_str()))
+        .collect();
+    let unsupported: Vec<(&str, Option<&str>)> = profile
+        .features
+        .iter()
+        .filter_map(|(k, v)| (!v.supported).then_some((k.as_str(), v.reason.as_deref())))
+        .collect();
+
+    let _ = writeln!(
+        out,
+        "Supported Features ({}): {}",
+        supported.len(),
+        if supported.is_empty() {
+            "none".to_string()
+        } else {
+            supported.join(", ")
+        }
+    );
+    if unsupported.is_empty() {
+        out.push_str("Unsupported Features: none\n");
+    } else {
+        let _ = writeln!(out, "Unsupported Features ({}):", unsupported.len());
+        for (name, reason) in unsupported {
+            let _ = writeln!(
+                out,
+                "  - {name}: {}",
+                reason.unwrap_or("not supported on this host")
+            );
+        }
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -478,6 +755,10 @@ mod tests {
             target_refresh_hz: 165,
             fan_curve: FanCurve::default(),
             gpu_mode: GpuWorkingMode::Hybrid,
+            runtime_gpu_mode: RuntimeGpuMode::Hybrid,
+            gpu_vfs_locked: true,
+            active_gpu_leases: vec![],
+            build_boost_active: false,
             dgpu_status: DgpuStatus {
                 state: DgpuPowerState::Suspended,
                 pstate: Some("P8".to_string()),
@@ -498,6 +779,7 @@ mod tests {
                     reason: "May contend on RAPL power limits".to_string(),
                 }],
             },
+            hardware_profile: None,
         }
     }
 
@@ -571,5 +853,99 @@ mod tests {
         };
         let text = format_gpu_status(&state, &Capabilities::default());
         assert!(text.contains("PID 4242 (blender, 512 MiB)"));
+    }
+
+    #[test]
+    fn format_runtime_gpu_mode_and_apps() {
+        let state = sample_state();
+        let res = RuntimeGpuModeResult {
+            mode: RuntimeGpuMode::Hybrid,
+            vfs_locked: true,
+            dgpu_status: state.dgpu_status.clone(),
+            active_leases: vec![],
+            state,
+        };
+        let text = format_runtime_gpu_mode_result(&res);
+        assert!(text.contains("Hybrid (Per-App) (hybrid)"));
+        assert!(text.contains("locked (0600 root:root)"));
+        assert!(text.contains("Active Leases:    0"));
+
+        assert_eq!(
+            format_gpu_apps(&[]),
+            "No GPU offload app profiles configured.\n"
+        );
+        let apps = vec![
+            GpuAppProfile {
+                app_id: "blender".to_string(),
+                name: "Blender".to_string(),
+                exec_preview: "/usr/bin/blender".to_string(),
+                desktop_file: None,
+                custom_binary: None,
+                enabled: true,
+            },
+            GpuAppProfile {
+                app_id: "gimp".to_string(),
+                name: "GIMP".to_string(),
+                exec_preview: "".to_string(),
+                desktop_file: None,
+                custom_binary: None,
+                enabled: false,
+            },
+        ];
+        let apps_text = format_gpu_apps(&apps);
+        assert!(apps_text.contains("blender                  enabled    Blender (/usr/bin/blender)"));
+        assert!(apps_text.contains("gimp                     disabled   GIMP"));
+    }
+
+    #[test]
+    fn format_power_optimizer_and_hardware_profile() {
+        let state = sample_state();
+        let cfg = PowerOptimizerConfig::default();
+        let text = format_power_optimizer_status(&cfg, &state);
+        assert!(text.contains("Power Optimizer:  enabled"));
+        assert!(text.contains("Active Role:      Battery"));
+        assert!(text.contains("Build Boost:      inactive"));
+        assert!(text.contains("AC Profile:"));
+        assert!(text.contains("Battery Profile:"));
+
+        let mut features = std::collections::BTreeMap::new();
+        features.insert(
+            "runtime_gpu_switch".to_string(),
+            legion_core::FeatureAvailability::available(),
+        );
+        features.insert(
+            "overdrive".to_string(),
+            legion_core::FeatureAvailability::unavailable("WMI method absent"),
+        );
+        let profile = HardwareProfile {
+            sys_vendor: "LENOVO".to_string(),
+            model_family: "Legion Y9000P".to_string(),
+            product_name: "82RF".to_string(),
+            board_name: "LNVNB161216".to_string(),
+            bios_version: "J2CN61WW".to_string(),
+            bios_date: "2024-01-01".to_string(),
+            kernel_version: "7.0.0".to_string(),
+            secure_boot_enabled: Some(false),
+            probe_source: "live".to_string(),
+            cpu_model: "i9-12900H".to_string(),
+            cpu_logical_cores: 20,
+            cpu_pcores: 6,
+            cpu_ecores: 8,
+            cpufreq_driver: Some("intel_pstate".to_string()),
+            ram_total_mb: 32768,
+            bios_interfaces: legion_core::BiosInterfaceReport {
+                legion_wmi_gamezone: true,
+                intel_rapl_powercap: true,
+                ..legion_core::BiosInterfaceReport::default()
+            },
+            features,
+            ..HardwareProfile::default()
+        };
+        let hw_text = format_hardware_profile(&profile);
+        assert!(hw_text.contains("LENOVO Legion Y9000P (82RF)"));
+        assert!(hw_text.contains("legion_wmi_gamezone      yes"));
+        assert!(hw_text.contains("legion_ec_hwmon          no"));
+        assert!(hw_text.contains("Supported Features (1): runtime_gpu_switch"));
+        assert!(hw_text.contains("overdrive: WMI method absent"));
     }
 }

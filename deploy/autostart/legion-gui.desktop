@@ -1,16 +1,16 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=Legion Ctl
+Name=LegionLinuxToolkit
 GenericName=Lenovo Legion Hardware Control
-Comment=Monitor and control Lenovo Legion power modes, fan curves, battery care, and automation
-TryExec=/usr/bin/legion-gui
-Exec=/usr/bin/legion-gui --minimized
-Icon=legion-ctl
+Comment=Monitor and control Lenovo Legion power modes, fan curves, battery care, GPU switching, and automation
+TryExec=/usr/bin/legion-toolkit-gui
+Exec=/usr/bin/legion-toolkit-gui --minimized
+Icon=legion-linux-toolkit
 Terminal=false
 Categories=System;Settings;HardwareSettings;
 StartupNotify=false
-StartupWMClass=legion-gui
+StartupWMClass=legion-toolkit-gui
 OnlyShowIn=X-Cinnamon;GNOME;XFCE;MATE;KDE;
 X-GNOME-Autostart-enabled=true
 X-GNOME-Autostart-Delay=3

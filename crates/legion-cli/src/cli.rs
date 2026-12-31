@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use legion_core::{GpuWorkingMode, KeyboardBacklight, PowerMode, PresetId, Toggle};
+use legion_core::{
+    GpuWorkingMode, KeyboardBacklight, PowerMode, PresetId, RuntimeGpuMode, Toggle,
+};
 
 /// All 11 hardware toggles in canonical display order with their CLI slug and label.
 pub const ALL_TOGGLES: [(Toggle, &str, &str); 11] = [
@@ -22,11 +24,11 @@ pub const ALL_TOGGLES: [(Toggle, &str, &str); 11] = [
 #[command(
     name = "legion-cli",
     version,
-    about = "Lightweight synchronous CLI client for legion-daemon"
+    about = "Lightweight synchronous CLI client for LegionLinuxToolkit (legion-toolkit-daemon)"
 )]
 pub struct Cli {
     /// Override daemon IPC socket path (Unix) or TCP host:port (Windows).
-    /// Takes precedence over `LEGION_CTL_SOCKET` and the platform default.
+    /// Precedence: `--socket`, `LEGION_TOOLKIT_SOCKET`, `LEGION_CTL_SOCKET`, platform default.
     #[arg(long, global = true, value_name = "PATH")]
     pub socket: Option<String>,
 
@@ -87,6 +89,29 @@ pub enum Command {
     Config {
         #[command(subcommand)]
         action: ConfigCommand,
+    },
+    /// Inspect or apply built-in AC/battery power optimizer tuning
+    PowerOptimizer {
+        #[command(subcommand)]
+        action: PowerOptimizerAction,
+    },
+    /// Temporarily lift battery CPU perf ceiling while running a build command at idle priority
+    Boost {
+        /// Optional maximum boost duration in seconds
+        #[arg(long, value_name = "N")]
+        duration_secs: Option<u64>,
+        /// Command and arguments to execute under `nice -n 19 ionice -c 3`
+        #[arg(last = true, required = true, value_name = "COMMAND")]
+        command: Vec<String>,
+    },
+    /// Display or re-run hardware/BIOS capability probe
+    HardwareProbe {
+        /// Trigger a fresh live hardware probe instead of reading the cached profile
+        #[arg(long)]
+        reprobe: bool,
+        /// Output raw `HardwareProfile` JSON
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -197,8 +222,48 @@ pub enum GpuAction {
         #[arg(value_name = "MODE", value_parser = parse_gpu_mode)]
         mode: GpuWorkingMode,
     },
+    /// Switch zero-restart runtime GPU mode (integrated, hybrid, dedicated)
+    RuntimeMode {
+        #[arg(value_name = "MODE", value_parser = parse_runtime_gpu_mode)]
+        mode: RuntimeGpuMode,
+    },
+    /// Manage per-application GPU offload profiles
+    Apps {
+        #[command(subcommand)]
+        action: GpuAppsAction,
+    },
     /// Terminate active dGPU processes so the dGPU can return to D3cold sleep
     Deactivate,
+}
+
+#[derive(Debug, Subcommand, PartialEq, Eq)]
+pub enum GpuAppsAction {
+    /// List configured per-app GPU offload profiles
+    List,
+    /// Enable GPU offload for an application ID
+    Enable {
+        #[arg(value_name = "APP_ID")]
+        app_id: String,
+        /// Optional display name for the application profile
+        #[arg(long)]
+        name: Option<String>,
+        /// Optional executable path or command preview
+        #[arg(long)]
+        exec: Option<String>,
+    },
+    /// Disable GPU offload for an application ID
+    Disable {
+        #[arg(value_name = "APP_ID")]
+        app_id: String,
+    },
+}
+
+#[derive(Debug, Subcommand, PartialEq, Eq)]
+pub enum PowerOptimizerAction {
+    /// Show current power optimizer settings and active role
+    Status,
+    /// Apply power optimizer tuning for the active power source
+    Apply,
 }
 
 #[derive(Debug, Subcommand, PartialEq, Eq)]
@@ -315,6 +380,12 @@ pub fn gpu_mode_slug(mode: GpuWorkingMode) -> &'static str {
         GpuWorkingMode::HybridIgpuOnly => "igpu",
         GpuWorkingMode::DedicatedGpu => "dgpu",
     }
+}
+
+pub fn parse_runtime_gpu_mode(raw: &str) -> Result<RuntimeGpuMode, String> {
+    RuntimeGpuMode::from_slug(raw).ok_or_else(|| {
+        format!("unknown runtime GPU mode '{raw}' (expected one of: integrated, hybrid, dedicated)")
+    })
 }
 
 pub fn power_mode_slug(mode: PowerMode) -> &'static str {
@@ -488,6 +559,130 @@ mod tests {
                 },
             }
         );
+
+        let cli = Cli::try_parse_from(["legion-cli", "gpu", "runtime-mode", "integrated"]).unwrap();
+        assert_eq!(
+            cli.command,
+            Command::Gpu {
+                action: GpuAction::RuntimeMode {
+                    mode: RuntimeGpuMode::IntegratedOnly,
+                },
+            }
+        );
+
+        let cli = Cli::try_parse_from(["legion-cli", "gpu", "apps", "list"]).unwrap();
+        assert_eq!(
+            cli.command,
+            Command::Gpu {
+                action: GpuAction::Apps {
+                    action: GpuAppsAction::List,
+                },
+            }
+        );
+
+        let cli = Cli::try_parse_from([
+            "legion-cli",
+            "gpu",
+            "apps",
+            "enable",
+            "blender",
+            "--name",
+            "Blender",
+            "--exec",
+            "/usr/bin/blender",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.command,
+            Command::Gpu {
+                action: GpuAction::Apps {
+                    action: GpuAppsAction::Enable {
+                        app_id: "blender".to_string(),
+                        name: Some("Blender".to_string()),
+                        exec: Some("/usr/bin/blender".to_string()),
+                    },
+                },
+            }
+        );
+
+        let cli =
+            Cli::try_parse_from(["legion-cli", "gpu", "apps", "disable", "blender"]).unwrap();
+        assert_eq!(
+            cli.command,
+            Command::Gpu {
+                action: GpuAction::Apps {
+                    action: GpuAppsAction::Disable {
+                        app_id: "blender".to_string(),
+                    },
+                },
+            }
+        );
+
+        let cli = Cli::try_parse_from(["legion-cli", "power-optimizer", "status"]).unwrap();
+        assert_eq!(
+            cli.command,
+            Command::PowerOptimizer {
+                action: PowerOptimizerAction::Status,
+            }
+        );
+
+        let cli = Cli::try_parse_from(["legion-cli", "power-optimizer", "apply"]).unwrap();
+        assert_eq!(
+            cli.command,
+            Command::PowerOptimizer {
+                action: PowerOptimizerAction::Apply,
+            }
+        );
+
+        let cli = Cli::try_parse_from([
+            "legion-cli",
+            "boost",
+            "--duration-secs",
+            "300",
+            "--",
+            "cargo",
+            "build",
+            "--release",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.command,
+            Command::Boost {
+                duration_secs: Some(300),
+                command: vec![
+                    "cargo".to_string(),
+                    "build".to_string(),
+                    "--release".to_string(),
+                ],
+            }
+        );
+
+        let cli =
+            Cli::try_parse_from(["legion-cli", "hardware-probe", "--reprobe", "--json"]).unwrap();
+        assert_eq!(
+            cli.command,
+            Command::HardwareProbe {
+                reprobe: true,
+                json: true,
+            }
+        );
+    }
+
+    #[test]
+    fn parse_runtime_gpu_mode_aliases_and_reject_invalid() {
+        assert_eq!(
+            parse_runtime_gpu_mode("integrated"),
+            Ok(RuntimeGpuMode::IntegratedOnly)
+        );
+        assert_eq!(
+            parse_runtime_gpu_mode("hybrid"),
+            Ok(RuntimeGpuMode::Hybrid)
+        );
+        assert_eq!(
+            parse_runtime_gpu_mode("dedicated"),
+            Ok(RuntimeGpuMode::DedicatedOffload)
+        );
+        assert!(parse_runtime_gpu_mode("invalid-mode").is_err());
     }
 
     #[test]

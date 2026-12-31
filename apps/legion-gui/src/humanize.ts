@@ -1,15 +1,19 @@
 import type {
   AppConfig,
+  AspmPolicy,
   AutomationAction,
   AutomationTrigger,
   Capabilities,
   CommandOutcome,
+  CpuEppPolicy,
   DgpuPowerState,
+  FeatureAvailability,
   GpuWorkingMode,
   KeyboardBacklight,
   PowerMode,
   PowerSource,
   PresetId,
+  RuntimeGpuMode,
   Telemetry,
   Toggle,
 } from "./bindings";
@@ -39,6 +43,8 @@ export type AutomationActionKind =
   | "DisplayScale"
   | "DisplayRefreshRate"
   | "GpuMode"
+  | "SetRuntimeGpuMode"
+  | "ApplyPowerOptimizer"
   | "KeyboardLight"
   | "Delay"
   | "DeactivateGpu"
@@ -288,6 +294,84 @@ export function humanGpuMode(mode: GpuWorkingMode): string {
   }
 }
 
+export function humanRuntimeGpuMode(mode: RuntimeGpuMode): {
+  label: string;
+  short: string;
+  description: string;
+} {
+  switch (mode) {
+    case "IntegratedOnly":
+      return {
+        label: "iGPU Only (0W Locked)",
+        short: "iGPU Only (0W)",
+        description: "RTX 3060 is VFS-locked offline at 0.0W. All apps stay on Intel i915.",
+      };
+    case "Hybrid":
+      return {
+        label: "Hybrid (Per-App)",
+        short: "Hybrid (Per-App)",
+        description: "RTX 3060 sleeps at 0.0W until a configured app acquires an on-demand lease.",
+      };
+    case "DedicatedOffload":
+      return {
+        label: "Dedicated Offload",
+        short: "dGPU Active",
+        description: "RTX 3060 stays awake for offload while Intel i915 drives eDP-1 and TB4.",
+      };
+    default:
+      return {
+        label: "Hybrid (Per-App)",
+        short: "Hybrid (Per-App)",
+        description: "On-demand hybrid GPU routing.",
+      };
+  }
+}
+
+export function humanCpuEppPolicy(policy: CpuEppPolicy): string {
+  switch (policy) {
+    case "Performance":
+      return "Performance";
+    case "BalancePerformance":
+      return "Balance Performance";
+    case "BalancePower":
+      return "Balance Power";
+    case "Power":
+      return "Power Saver";
+    default:
+      return String(policy);
+  }
+}
+
+export function humanAspmPolicy(policy: AspmPolicy): string {
+  switch (policy) {
+    case "Default":
+      return "Default (BIOS)";
+    case "Performance":
+      return "Performance";
+    case "Powersave":
+      return "Powersave";
+    case "Powersupersave":
+      return "Powersupersave";
+    default:
+      return String(policy);
+  }
+}
+
+export function humanFeatureAvailability(avail: FeatureAvailability | undefined): {
+  supported: boolean;
+  label: string;
+  reason: string;
+} {
+  if (!avail || avail.supported) {
+    return { supported: true, label: "Supported", reason: "" };
+  }
+  return {
+    supported: false,
+    label: "Unavailable on this hardware",
+    reason: avail.reason?.trim() || "Not detected during hardware probe.",
+  };
+}
+
 export function humanDgpuState(state: DgpuPowerState): {
   label: string;
   tone: "cool" | "warm" | "neutral";
@@ -396,8 +480,16 @@ const ACTION_KIND_META: Record<
     description: "Change screen refresh rate.",
   },
   GpuMode: {
-    label: "Graphics Mode",
-    description: "Choose graphics switching mode.",
+    label: "Graphics Mode (Reboot)",
+    description: "Choose BIOS graphics switching mode (requires reboot).",
+  },
+  SetRuntimeGpuMode: {
+    label: "Runtime GPU Mode (No Restart)",
+    description: "Switch between iGPU Only (0W Locked), Hybrid, and Dedicated Offload immediately.",
+  },
+  ApplyPowerOptimizer: {
+    label: "Apply Power Optimizer",
+    description: "Re-apply the built-in TLP AC or Battery tuning profile.",
   },
   KeyboardLight: {
     label: "Keyboard Light",

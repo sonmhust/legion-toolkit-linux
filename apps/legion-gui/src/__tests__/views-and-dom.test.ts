@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { afterEach, describe, it } from "node:test";
-import type { AppConfig, FanCurve, FanCurvePoint } from "../bindings";
-import { el, noteCallout, svgEl } from "../dom.ts";
+import type { AppConfig, FanCurve, FanCurvePoint, HardwareProfile } from "../bindings";
+import { applyFeatureAvailability, el, noteCallout, svgEl } from "../dom.ts";
 import { store } from "../store.ts";
 import { showToast } from "../toast.ts";
 import {
   automationComparableSlice,
+  buildRecommendedAutomationRules,
   defaultActionForKind,
   defaultTriggerForKind,
   toggleStateFromDevice,
@@ -46,6 +49,10 @@ class FakeNode {
     this.attributes.set(name, val);
   }
 
+  removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+
   getAttribute(name: string): string | null {
     return this.attributes.get(name) ?? null;
   }
@@ -53,6 +60,32 @@ class FakeNode {
   appendChild(child: FakeNode): FakeNode {
     this.children.push(child);
     return child;
+  }
+
+  private classes = new Set<string>();
+  classList = {
+    add: (cls: string) => this.classes.add(cls),
+    remove: (cls: string) => this.classes.delete(cls),
+    contains: (cls: string) => this.classes.has(cls),
+    toggle: (cls: string, force?: boolean) => {
+      const next = force === undefined ? !this.classes.has(cls) : force;
+      if (next) this.classes.add(cls);
+      else this.classes.delete(cls);
+      return next;
+    },
+  };
+
+  querySelector(selector: string): FakeNode | null {
+    if (selector.includes(".feature-unavailable__veil")) {
+      return (
+        this.children.find((c) => c.getAttribute("class") === "feature-unavailable__veil") ?? null
+      );
+    }
+    return null;
+  }
+
+  remove(): void {
+    // No-op in minimal FakeNode.
   }
 }
 
@@ -207,6 +240,26 @@ describe("dom, toast, and view helpers", () => {
       PowerMode: { mode: "Quiet" },
     });
     assert.equal(defaultActionForKind("DeactivateGpu", null, false), "DeactivateGpu");
+    assert.equal(defaultActionForKind("ApplyPowerOptimizer", null, true), "ApplyPowerOptimizer");
+    assert.deepEqual(defaultActionForKind("SetRuntimeGpuMode", null, true), {
+      SetRuntimeGpuMode: { mode: "Hybrid" },
+    });
+    assert.deepEqual(defaultActionForKind("SetRuntimeGpuMode", null, false), {
+      SetRuntimeGpuMode: { mode: "IntegratedOnly" },
+    });
+
+    const recommended = buildRecommendedAutomationRules();
+    assert.equal(recommended.length, 2);
+    assert.equal(recommended[0].id, "ac_connected");
+    assert.equal(recommended[1].id, "battery_disconnected");
+    const acDelays = recommended[0].actions
+      .filter((a): a is { Delay: { ms: number } } => typeof a === "object" && "Delay" in a)
+      .map((a) => a.Delay.ms);
+    const batDelays = recommended[1].actions
+      .filter((a): a is { Delay: { ms: number } } => typeof a === "object" && "Delay" in a)
+      .map((a) => a.Delay.ms);
+    assert.deepEqual(acDelays, [300, 300, 800, 300]);
+    assert.deepEqual(batDelays, [400, 300, 300, 800, 300]);
     assert.equal(toggleStateFromDevice(store.getState(), "Conservation"), false);
 
     const cfg = {
@@ -226,6 +279,98 @@ describe("dom, toast, and view helpers", () => {
     const slice = automationComparableSlice(cfg);
     assert.equal(slice.allow_custom_on_low_wattage, true);
     assert.equal("presets" in slice, false);
+  });
+
+  it("renders matte unavailable veil when hardware feature is unsupported", () => {
+    const fakeDoc = {
+      createElement: (tag: string) => new FakeNode(tag.toUpperCase()),
+      createElementNS: (ns: string, tag: string) => new FakeNode(tag, ns),
+      createTextNode: (text: string) => {
+        const t = new FakeNode("#text");
+        t.textContent = text;
+        return t;
+      },
+    };
+    (globalThis as Record<string, unknown>).document = fakeDoc;
+
+    const host = new FakeNode("DIV");
+    const profile = {
+      features: {
+        overdrive: { supported: false, reason: "Panel does not expose OverDrive" },
+        conservation: { supported: true, reason: null },
+      },
+    } as unknown as HardwareProfile;
+
+    assert.equal(applyFeatureAvailability(host as unknown as HTMLElement, profile, "conservation"), true);
+    assert.equal(host.classList.contains("feature-unavailable"), false);
+
+    assert.equal(applyFeatureAvailability(host as unknown as HTMLElement, profile, "overdrive"), false);
+    assert.equal(host.classList.contains("feature-unavailable"), true);
+    assert.equal(host.getAttribute("aria-disabled"), "true");
+    const veil = host.querySelector(".feature-unavailable__veil");
+    assert.ok(veil);
+    assert.equal(veil.children[0].children[0].textContent, "Unavailable on this hardware");
+    assert.equal(veil.children[1].children[0].textContent, "Panel does not expose OverDrive");
+
+    // Re-applying is idempotent (no duplicate veil).
+    applyFeatureAvailability(host as unknown as HTMLElement, profile, "overdrive");
+    assert.equal(host.children.length, 1);
+
+    // Clearing restores enabled state.
+    const supportedProfile = {
+      features: { overdrive: { supported: true, reason: null } },
+    } as unknown as HardwareProfile;
+    assert.equal(
+      applyFeatureAvailability(host as unknown as HTMLElement, supportedProfile, "overdrive"),
+      true
+    );
+    assert.equal(host.classList.contains("feature-unavailable"), false);
+    assert.equal(host.getAttribute("aria-disabled"), null);
+  });
+
+  it("enforces LegionLinuxToolkit branding, zero backdrop-filter, and zero innerHTML invariants", () => {
+    const guiRoot = path.resolve(import.meta.dirname, "../..");
+    const indexHtml = fs.readFileSync(path.join(guiRoot, "index.html"), "utf8");
+    assert.ok(indexHtml.includes("<title>LegionLinuxToolkit</title>"));
+    assert.ok(indexHtml.includes("LEGIONLINUXTOOLKIT"));
+    assert.ok(!indexHtml.includes("Legion Ctl"));
+
+    const cssDir = path.join(guiRoot, "src/styles");
+    const cssFiles = fs.readdirSync(cssDir).filter((f) => f.endsWith(".css"));
+    let foundVeil = false;
+    for (const file of cssFiles) {
+      const content = fs.readFileSync(path.join(cssDir, file), "utf8");
+      assert.equal(
+        /backdrop-filter\s*:/i.test(content),
+        false,
+        `${file} must not contain backdrop-filter`
+      );
+      if (content.includes(".feature-unavailable__veil") && content.includes("rgba(248, 249, 247, 0.86)")) {
+        foundVeil = true;
+      }
+    }
+    assert.equal(foundVeil, true, "components.css must define matte white .feature-unavailable__veil");
+
+    const tsFiles: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name !== "bindings" && entry.name !== "__tests__") walk(full);
+        } else if (entry.name.endsWith(".ts")) {
+          tsFiles.push(full);
+        }
+      }
+    };
+    walk(path.join(guiRoot, "src"));
+    for (const file of tsFiles) {
+      const content = fs.readFileSync(file, "utf8");
+      assert.equal(
+        /\.innerHTML\s*=/.test(content),
+        false,
+        `${file} must not assign .innerHTML`
+      );
+    }
   });
 
   it("safely updates an unmounted DebugView without throwing", () => {

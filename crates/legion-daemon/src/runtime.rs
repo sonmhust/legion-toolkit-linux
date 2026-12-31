@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
-#[cfg(target_os = "linux")]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -9,23 +8,35 @@ use serde::Deserialize;
 use tokio::sync::{broadcast, watch, Mutex, Notify};
 
 use legion_core::{
-    apply_thermal_guard_reduction, check_charger_budget, find_preset, preset_for_source, AppConfig,
-    ApplicationOrder, AutomationAction, AutomationRule, AutomationRunOutcome, AutomationTrigger,
-    BackendError, CommandOutcome, DeactivateDgpuResult, DebugSimAction, DeviceInfo, DeviceState,
-    DgpuPowerState, DgpuStatus, DiagnosticsBundle, ExportConfigResult, FanCurve, GpuWorkingMode, HardwareBackend,
-    HelloInfo, ImportConfigParams, ImportConfigResult, IpcErrorPayload, IpcEvent, IpcRequest,
-    IpcResponse, KeyboardBacklight, PolicyEngine, PolicyError, PolicyWarning, PowerMode,
-    PowerSource, PowerSourceDebouncer, PresetId, QuickActionRunOutcome, RunQuickActionParams,
+    apply_thermal_guard_reduction, check_charger_budget, find_preset, preset_for_source,
+    AcquireGpuLeaseParams, AppConfig, ApplicationOrder, AutomationAction, AutomationRule,
+    AutomationRunOutcome, AutomationTrigger, BackendError, BuildBoostResult, CommandOutcome,
+    DeactivateDgpuResult, DebugSimAction, DeviceInfo, DeviceState, DgpuPowerState, DgpuStatus,
+    DiagnosticsBundle, ExportConfigResult, FanCurve, GpuWorkingMode, HardwareBackend,
+    HardwareProfile, HardwareProfileResult, HelloInfo, ImportConfigParams, ImportConfigResult,
+    IpcErrorPayload, IpcEvent, IpcRequest, IpcResponse, KeyboardBacklight, PolicyEngine,
+    PolicyError, PolicyWarning, PowerMode, PowerSource, PowerSourceDebouncer, PresetId,
+    QuickActionRunOutcome, ReleaseGpuLeaseParams, RunQuickActionParams, RuntimeGpuMode,
+    RuntimeGpuModeResult, SetBuildBoostParams, SetGpuAppsParams, SetRuntimeGpuModeParams,
     SoftLimits, Telemetry, ThermalGuard, Toggle, ToggleStates, AUTOMATION_DELAY_MAX_MS,
-    IPC_METHOD_DEACTIVATE_DGPU, IPC_METHOD_EXPORT_CONFIG, IPC_METHOD_GET_DIAGNOSTICS,
-    IPC_METHOD_IMPORT_CONFIG, IPC_METHOD_RUN_QUICK_ACTION, PROTOCOL_VERSION,
+    DEFAULT_GPU_MODE_FILE, DEFAULT_HARDWARE_PROFILE_PATH, IPC_METHOD_ACQUIRE_GPU_LEASE,
+    IPC_METHOD_APPLY_POWER_OPTIMIZER, IPC_METHOD_DEACTIVATE_DGPU, IPC_METHOD_EXPORT_CONFIG,
+    IPC_METHOD_GET_DIAGNOSTICS, IPC_METHOD_GET_HARDWARE_PROFILE, IPC_METHOD_IMPORT_CONFIG,
+    IPC_METHOD_LIST_GPU_APPS, IPC_METHOD_RELEASE_GPU_LEASE, IPC_METHOD_REPROBE_HARDWARE,
+    IPC_METHOD_RUN_QUICK_ACTION, IPC_METHOD_SET_BUILD_BOOST, IPC_METHOD_SET_GPU_APPS,
+    IPC_METHOD_SET_RUNTIME_GPU_MODE, PROTOCOL_VERSION,
 };
 
 use crate::config_store::{ConfigError, ConfigStore};
+use crate::gpu_manager::GpuManager;
+use crate::hardware_probe::{
+    load_or_probe_hardware_profile, probe_hardware_from_root, save_hardware_profile,
+};
 #[cfg(target_os = "linux")]
 use crate::linux_events::{detect_external_display_connected, list_running_process_names};
 #[cfg(any(feature = "mock", target_os = "windows"))]
 use crate::mock_backend::MockBackend;
+use crate::power_optimizer::PowerOptimizerController;
 
 #[derive(Debug)]
 pub enum RpcError {
@@ -259,6 +270,14 @@ struct RuntimeInner {
     toggles: ToggleStates,
     keyboard_backlight: KeyboardBacklight,
     gpu_mode: GpuWorkingMode,
+    gpu_manager: GpuManager,
+    power_optimizer: PowerOptimizerController,
+    build_boost_active: bool,
+    build_boost_expires_at_ms: Option<u64>,
+    hardware_profile: Option<HardwareProfile>,
+    hardware_profile_path: PathBuf,
+    sysfs_root: PathBuf,
+    allow_external_commands: bool,
     fan_curve: FanCurve,
     dgpu_status: DgpuStatus,
     device_info: DeviceInfo,
@@ -287,9 +306,40 @@ impl RuntimeInner {
             target_refresh_hz: self.target_refresh_hz,
             fan_curve: self.fan_curve.clone(),
             gpu_mode: self.gpu_mode,
+            runtime_gpu_mode: self.gpu_manager.mode(),
+            gpu_vfs_locked: self.gpu_manager.vfs_locked(),
+            active_gpu_leases: self.gpu_manager.active_leases(),
+            build_boost_active: self.build_boost_active,
             dgpu_status: self.dgpu_status.clone(),
             device_info: self.device_info.clone(),
+            hardware_profile: self.hardware_profile.clone(),
         }
+    }
+
+    fn apply_power_optimizer_locked(&mut self, force: bool) {
+        self.power_optimizer.apply(
+            &self.config.power_optimizer,
+            self.last_telemetry.power_source,
+            self.last_telemetry.power_mode,
+            self.build_boost_active,
+            force,
+        );
+    }
+
+    fn set_runtime_gpu_mode_locked(
+        &mut self,
+        config_store: &ConfigStore,
+        events_tx: &broadcast::Sender<IpcEvent>,
+        mode: RuntimeGpuMode,
+    ) {
+        self.gpu_manager.set_mode(mode);
+        self.config.runtime_gpu_mode = mode;
+        let _ = config_store.save(&self.config);
+        let _ = events_tx.send(IpcEvent::RuntimeGpuModeChanged {
+            mode: self.gpu_manager.mode(),
+            vfs_locked: self.gpu_manager.vfs_locked(),
+            active_leases: self.gpu_manager.active_leases(),
+        });
     }
 
     fn emit_notification(
@@ -713,6 +763,14 @@ impl RuntimeInner {
                         }
                     }
                 }
+                AutomationAction::SetRuntimeGpuMode { mode } => {
+                    self.set_runtime_gpu_mode_locked(config_store, events_tx, *mode);
+                    applied_steps += 1;
+                }
+                AutomationAction::ApplyPowerOptimizer => {
+                    self.apply_power_optimizer_locked(true);
+                    applied_steps += 1;
+                }
                 AutomationAction::KeyboardLight { level } => {
                     let level = *level;
                     match run_blocking(backend, move |b| b.set_keyboard_backlight(level)).await {
@@ -875,7 +933,25 @@ impl RuntimeInner {
                 self.cancel_fan_curve_reapply();
             }
         }
+        let prev_power_optimizer = prev_config.power_optimizer.clone();
+        let prev_runtime_gpu_mode = prev_config.runtime_gpu_mode;
         self.config = sanitized.clone();
+
+        if sanitized.runtime_gpu_mode != prev_runtime_gpu_mode {
+            self.gpu_manager.set_mode(sanitized.runtime_gpu_mode);
+            let _ = events_tx.send(IpcEvent::RuntimeGpuModeChanged {
+                mode: self.gpu_manager.mode(),
+                vfs_locked: self.gpu_manager.vfs_locked(),
+                active_leases: self.gpu_manager.active_leases(),
+            });
+        }
+        if sanitized.power_optimizer != prev_power_optimizer {
+            if sanitized.power_optimizer.enabled {
+                self.apply_power_optimizer_locked(true);
+            } else {
+                self.power_optimizer.restore_ac_defaults();
+            }
+        }
 
         let apply_result: Result<(), RpcError> =
             if let Some(preset_id) = self.active_preset.filter(|_| !self.manual_override) {
@@ -1041,12 +1117,22 @@ impl DaemonRuntime {
         config_store: ConfigStore,
     ) -> Result<Self, RpcError> {
         let backend: Arc<dyn HardwareBackend> = mock_backend.clone();
+        let mock_root = std::env::temp_dir().join(format!(
+            "legion-toolkit-mock-{}",
+            std::process::id()
+        ));
+        let gpu_mode_file = mock_root.join("gpu-mode");
+        let hardware_profile_path = mock_root.join("hardware-profile.json");
         Self::new_with_parts(
             backend,
             Some(mock_backend),
             "mock",
             config_store,
             DEFAULT_FAN_CURVE_REAPPLY_DELAY,
+            mock_root,
+            gpu_mode_file,
+            hardware_profile_path,
+            false,
         )
         .await
     }
@@ -1063,16 +1149,49 @@ impl DaemonRuntime {
             "linux",
             config_store,
             DEFAULT_FAN_CURVE_REAPPLY_DELAY,
+            PathBuf::from("/"),
+            PathBuf::from(DEFAULT_GPU_MODE_FILE),
+            PathBuf::from(DEFAULT_HARDWARE_PROFILE_PATH),
+            true,
         )
         .await
     }
 
+    #[cfg(not(target_os = "windows"))]
+    pub async fn new_linux_with_paths(
+        backend: Arc<dyn HardwareBackend>,
+        config_store: ConfigStore,
+        sysfs_root: PathBuf,
+        gpu_mode_file: PathBuf,
+        hardware_profile_path: PathBuf,
+        allow_external_commands: bool,
+    ) -> Result<Self, RpcError> {
+        Self::new_with_parts(
+            backend,
+            #[cfg(any(feature = "mock", target_os = "windows"))]
+            None,
+            "linux",
+            config_store,
+            DEFAULT_FAN_CURVE_REAPPLY_DELAY,
+            sysfs_root,
+            gpu_mode_file,
+            hardware_profile_path,
+            allow_external_commands,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn new_with_parts(
         backend: Arc<dyn HardwareBackend>,
         #[cfg(any(feature = "mock", target_os = "windows"))] mock_backend: Option<Arc<MockBackend>>,
         backend_name: &'static str,
         config_store: ConfigStore,
         fan_curve_reapply_delay: Duration,
+        sysfs_root: PathBuf,
+        gpu_mode_file: PathBuf,
+        hardware_profile_path: PathBuf,
+        allow_external_commands: bool,
     ) -> Result<Self, RpcError> {
         let config = config_store.load_or_init()?;
         let caps = backend.capabilities();
@@ -1160,6 +1279,36 @@ impl DaemonRuntime {
         #[cfg(not(target_os = "linux"))]
         let external_display_connected = false;
 
+        let mut gpu_manager = GpuManager::new(
+            sysfs_root.clone(),
+            gpu_mode_file,
+            allow_external_commands,
+            config.runtime_gpu_mode,
+        );
+        if backend_name == "mock" && cfg!(unix) {
+            gpu_manager = gpu_manager.with_proc_root(PathBuf::from("/proc"));
+        }
+        let mut power_optimizer =
+            PowerOptimizerController::new(sysfs_root.clone(), allow_external_commands);
+        if config.power_optimizer.enabled {
+            power_optimizer.apply(
+                &config.power_optimizer,
+                telemetry.power_source,
+                telemetry.power_mode,
+                false,
+                true,
+            );
+        }
+        let hardware_profile = if backend_name == "linux" {
+            Some(load_or_probe_hardware_profile(
+                &hardware_profile_path,
+                &sysfs_root,
+                allow_external_commands,
+            ))
+        } else {
+            Some(probe_hardware_from_root(&sysfs_root, "mock", false))
+        };
+
         let (fan_curve_reapply_tx, fan_curve_reapply_rx) = watch::channel(None);
         let initial_preset = preset_for_source(telemetry.power_source);
         let mut inner = RuntimeInner {
@@ -1176,6 +1325,14 @@ impl DaemonRuntime {
             toggles,
             keyboard_backlight,
             gpu_mode,
+            gpu_manager,
+            power_optimizer,
+            build_boost_active: false,
+            build_boost_expires_at_ms: None,
+            hardware_profile,
+            hardware_profile_path,
+            sysfs_root,
+            allow_external_commands,
             fan_curve,
             dgpu_status,
             device_info,
@@ -1330,6 +1487,12 @@ impl DaemonRuntime {
     pub async fn cancel_pending_background_writes(&self) {
         let mut inner = self.inner.lock().await;
         inner.cancel_fan_curve_reapply();
+    }
+
+    /// Restores AC default optimizer knobs prior to daemon shutdown/reboot.
+    pub async fn restore_power_optimizer_for_shutdown(&self) {
+        let mut inner = self.inner.lock().await;
+        inner.power_optimizer.restore_ac_defaults();
     }
 
     /// Invoked on Linux `udev` `power_supply` hotplug events to immediately re-poll.
@@ -1497,6 +1660,7 @@ impl DaemonRuntime {
                 .await;
         }
         inner.cancel_fan_curve_reapply();
+        inner.apply_power_optimizer_locked(true);
 
         let on_resume_rules: Vec<AutomationRule> = if inner.config.automation.enabled {
             inner
@@ -1604,6 +1768,33 @@ impl DaemonRuntime {
         if telemetry.power_mode != prev_power_mode {
             inner.schedule_fan_curve_reapply();
         }
+
+        // 0. Prune exited GPU leases, enforce VFS lock on late-created nodes, & auto-expire Build Boost
+        if inner.gpu_manager.prune_dead_leases() {
+            let _ = self.events_tx.send(IpcEvent::RuntimeGpuModeChanged {
+                mode: inner.gpu_manager.mode(),
+                vfs_locked: inner.gpu_manager.vfs_locked(),
+                active_leases: inner.gpu_manager.active_leases(),
+            });
+            let _ = self.events_tx.send(IpcEvent::StateChanged(inner.device_state()));
+        }
+        inner.gpu_manager.enforce_vfs_lock_if_needed();
+        let wall_now_ms = current_timestamp_ms();
+        if inner.build_boost_active {
+            if let Some(exp) = inner.build_boost_expires_at_ms {
+                if wall_now_ms >= exp {
+                    inner.build_boost_active = false;
+                    inner.build_boost_expires_at_ms = None;
+                    inner.apply_power_optimizer_locked(true);
+                    let _ = self.events_tx.send(IpcEvent::BuildBoostChanged {
+                        active: false,
+                        expires_at_ms: None,
+                    });
+                    let _ = self.events_tx.send(IpcEvent::StateChanged(inner.device_state()));
+                }
+            }
+        }
+        inner.apply_power_optimizer_locked(false);
 
         // 1. Power source transitions (coarse AcConnected/BatteryDisconnected + specific AcFull/AcLowWattage)
         let prev_source = inner.debouncer.stable_source();
@@ -2071,6 +2262,156 @@ impl DaemonRuntime {
                     None,
                 ))
             }
+            IPC_METHOD_SET_RUNTIME_GPU_MODE => {
+                let parsed: SetRuntimeGpuModeParams = parse_params(params)?;
+                let mut inner = self.inner.lock().await;
+                inner.set_runtime_gpu_mode_locked(
+                    &self.config_store,
+                    &self.events_tx,
+                    parsed.mode,
+                );
+                let dgpu_status = inner.dgpu_status.clone();
+                let state = inner.device_state();
+                let _ = self.events_tx.send(IpcEvent::StateChanged(state.clone()));
+                Ok((
+                    to_json(RuntimeGpuModeResult {
+                        mode: inner.gpu_manager.mode(),
+                        vfs_locked: inner.gpu_manager.vfs_locked(),
+                        dgpu_status,
+                        active_leases: inner.gpu_manager.active_leases(),
+                        state,
+                    })?,
+                    None,
+                ))
+            }
+            IPC_METHOD_ACQUIRE_GPU_LEASE => {
+                let parsed: AcquireGpuLeaseParams = parse_params(params)?;
+                let mut inner = self.inner.lock().await;
+                let apps = inner.config.gpu_apps.clone();
+                let res = inner
+                    .gpu_manager
+                    .acquire_lease(&parsed.app_id, parsed.pid, &apps);
+                if res.granted {
+                    let _ = self.events_tx.send(IpcEvent::RuntimeGpuModeChanged {
+                        mode: inner.gpu_manager.mode(),
+                        vfs_locked: inner.gpu_manager.vfs_locked(),
+                        active_leases: inner.gpu_manager.active_leases(),
+                    });
+                    let _ = self.events_tx.send(IpcEvent::StateChanged(inner.device_state()));
+                }
+                Ok((to_json(res)?, None))
+            }
+            IPC_METHOD_RELEASE_GPU_LEASE => {
+                let parsed: ReleaseGpuLeaseParams = parse_params(params)?;
+                let mut inner = self.inner.lock().await;
+                let released = inner.gpu_manager.release_lease(&parsed.lease_id);
+                if released {
+                    let _ = self.events_tx.send(IpcEvent::RuntimeGpuModeChanged {
+                        mode: inner.gpu_manager.mode(),
+                        vfs_locked: inner.gpu_manager.vfs_locked(),
+                        active_leases: inner.gpu_manager.active_leases(),
+                    });
+                }
+                let state = inner.device_state();
+                if released {
+                    let _ = self.events_tx.send(IpcEvent::StateChanged(state.clone()));
+                }
+                Ok((
+                    serde_json::json!({
+                        "ok": true,
+                        "released": released,
+                        "vfs_locked": inner.gpu_manager.vfs_locked(),
+                        "active_leases": inner.gpu_manager.active_leases(),
+                        "state": state,
+                    }),
+                    None,
+                ))
+            }
+            IPC_METHOD_LIST_GPU_APPS => {
+                let apps = self.inner.lock().await.config.gpu_apps.clone();
+                Ok((to_json(apps)?, None))
+            }
+            IPC_METHOD_SET_GPU_APPS => {
+                let parsed: SetGpuAppsParams = parse_params(params)?;
+                let mut inner = self.inner.lock().await;
+                inner.config.gpu_apps = parsed.apps.clone();
+                self.config_store.save(&inner.config)?;
+                let _ = self.events_tx.send(IpcEvent::StateChanged(inner.device_state()));
+                Ok((to_json(parsed.apps)?, None))
+            }
+            IPC_METHOD_SET_BUILD_BOOST => {
+                let parsed: SetBuildBoostParams = parse_params(params)?;
+                let mut inner = self.inner.lock().await;
+                inner.build_boost_active = parsed.active;
+                inner.build_boost_expires_at_ms = if parsed.active {
+                    parsed
+                        .duration_secs
+                        .filter(|&s| s > 0)
+                        .map(|s| current_timestamp_ms().saturating_add(s.saturating_mul(1000)))
+                } else {
+                    None
+                };
+                inner.apply_power_optimizer_locked(true);
+                let result = BuildBoostResult {
+                    active: inner.build_boost_active,
+                    battery_max_perf_pct: inner.config.power_optimizer.build_boost_battery_pct,
+                    expires_at_ms: inner.build_boost_expires_at_ms,
+                };
+                let _ = self.events_tx.send(IpcEvent::BuildBoostChanged {
+                    active: result.active,
+                    expires_at_ms: result.expires_at_ms,
+                });
+                let _ = self.events_tx.send(IpcEvent::StateChanged(inner.device_state()));
+                Ok((to_json(result)?, None))
+            }
+            IPC_METHOD_GET_HARDWARE_PROFILE => {
+                let mut inner = self.inner.lock().await;
+                let profile = match inner.hardware_profile.clone() {
+                    Some(p) => p,
+                    None => {
+                        let p = load_or_probe_hardware_profile(
+                            &inner.hardware_profile_path,
+                            &inner.sysfs_root,
+                            inner.allow_external_commands,
+                        );
+                        inner.hardware_profile = Some(p.clone());
+                        p
+                    }
+                };
+                Ok((to_json(HardwareProfileResult { profile })?, None))
+            }
+            IPC_METHOD_REPROBE_HARDWARE => {
+                let mut inner = self.inner.lock().await;
+                let source = if self.backend_name == "linux" {
+                    "manual_reprobe"
+                } else {
+                    "mock_reprobe"
+                };
+                let profile = probe_hardware_from_root(
+                    &inner.sysfs_root,
+                    source,
+                    inner.allow_external_commands,
+                );
+                if self.backend_name == "linux" {
+                    let _ = save_hardware_profile(&inner.hardware_profile_path, &profile);
+                }
+                inner.hardware_profile = Some(profile.clone());
+                let _ = self.events_tx.send(IpcEvent::StateChanged(inner.device_state()));
+                Ok((to_json(HardwareProfileResult { profile })?, None))
+            }
+            IPC_METHOD_APPLY_POWER_OPTIMIZER => {
+                let mut inner = self.inner.lock().await;
+                inner.apply_power_optimizer_locked(true);
+                let state = inner.device_state();
+                let _ = self.events_tx.send(IpcEvent::StateChanged(state.clone()));
+                Ok((
+                    to_json(CommandOutcome {
+                        state,
+                        warnings: vec![],
+                    })?,
+                    None,
+                ))
+            }
             "run_automation_rule" => {
                 let parsed: RunAutomationRuleParams = parse_params(params)?;
                 let mut inner = self.inner.lock().await;
@@ -2373,9 +2714,16 @@ mod tests {
 
         let config_path = root.join("config.toml");
         let backend = Arc::new(LinuxBackend::with_root(root.clone()).unwrap());
-        let rt = DaemonRuntime::new_linux(backend, ConfigStore::new(config_path))
-            .await
-            .expect("runtime must start cleanly even without legion_laptop, RAPL, or dGPU");
+        let rt = DaemonRuntime::new_linux_with_paths(
+            backend,
+            ConfigStore::new(config_path),
+            root.clone(),
+            root.join("run/gpu-mode"),
+            root.join("var/lib/hardware-profile.json"),
+            false,
+        )
+        .await
+        .expect("runtime must start cleanly even without legion_laptop, RAPL, or dGPU");
 
         let (diag_resp, _) = rt
             .handle_request(
@@ -2594,6 +2942,11 @@ mod tests {
         ));
         let mock = Arc::new(EcResetTestBackend::new());
         let backend: Arc<dyn HardwareBackend> = mock.clone();
+        let test_root = std::env::temp_dir().join(format!(
+            "legion_rt_reapply_root_{}_{}",
+            std::process::id(),
+            nanos
+        ));
         let rt = DaemonRuntime::new_with_parts(
             backend,
             #[cfg(any(feature = "mock", target_os = "windows"))]
@@ -2601,6 +2954,10 @@ mod tests {
             "linux",
             ConfigStore::new(config_path.clone()),
             Duration::from_millis(60),
+            test_root.clone(),
+            test_root.join("gpu-mode"),
+            test_root.join("hardware-profile.json"),
+            false,
         )
         .await
         .unwrap();
@@ -2879,9 +3236,13 @@ mod tests {
         };
         write_base(&root_none);
         let backend_none = Arc::new(LinuxBackend::with_root(root_none.clone()).unwrap());
-        let rt_none = DaemonRuntime::new_linux(
+        let rt_none = DaemonRuntime::new_linux_with_paths(
             backend_none,
             ConfigStore::new(root_none.join("config.toml")),
+            root_none.clone(),
+            root_none.join("run/gpu-mode"),
+            root_none.join("var/lib/hardware-profile.json"),
+            false,
         )
         .await
         .unwrap();
@@ -2914,9 +3275,13 @@ mod tests {
         std::fs::write(dgpu.join("class"), "0x030000\n").unwrap();
         std::fs::write(dgpu.join("power/runtime_status"), "suspended\n").unwrap();
         let backend_susp = Arc::new(LinuxBackend::with_root(root_susp.clone()).unwrap());
-        let rt_susp = DaemonRuntime::new_linux(
+        let rt_susp = DaemonRuntime::new_linux_with_paths(
             backend_susp,
             ConfigStore::new(root_susp.join("config.toml")),
+            root_susp.clone(),
+            root_susp.join("run/gpu-mode"),
+            root_susp.join("var/lib/hardware-profile.json"),
+            false,
         )
         .await
         .unwrap();
@@ -2957,9 +3322,13 @@ mod tests {
             std::os::unix::fs::symlink(&nvidia_drv, dgpu_nv.join("driver")).unwrap();
         }
         let backend_nv = Arc::new(LinuxBackend::with_root(root_nv.clone()).unwrap());
-        let rt_nv = DaemonRuntime::new_linux(
+        let rt_nv = DaemonRuntime::new_linux_with_paths(
             backend_nv,
             ConfigStore::new(root_nv.join("config.toml")),
+            root_nv.clone(),
+            root_nv.join("run/gpu-mode"),
+            root_nv.join("var/lib/hardware-profile.json"),
+            false,
         )
         .await
         .unwrap();
@@ -3116,5 +3485,184 @@ mod tests {
             .any(|e| matches!(e, IpcEvent::DisplayRefreshRequested { hz: 60 })));
 
         let _ = std::fs::remove_file(&cfg_path);
+    }
+
+    #[tokio::test]
+    async fn power_optimizer_and_legion_hardware_controls_have_zero_resource_conflict() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "legion_rt_noconflict_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let sys = root.clone();
+
+        // Populate full Legion EC + RAPL + Intel P-state + PCIe + USB sysfs tree.
+        std::fs::create_dir_all(sys.join("sys/class/power_supply/ADP0")).unwrap();
+        std::fs::write(sys.join("sys/class/power_supply/ADP0/type"), "Mains\n").unwrap();
+        std::fs::write(sys.join("sys/class/power_supply/ADP0/online"), "1\n").unwrap();
+        std::fs::create_dir_all(sys.join("sys/class/power_supply/BAT0")).unwrap();
+        std::fs::write(sys.join("sys/class/power_supply/BAT0/type"), "Battery\n").unwrap();
+        std::fs::write(sys.join("sys/class/power_supply/BAT0/status"), "Full\n").unwrap();
+        std::fs::write(sys.join("sys/class/power_supply/BAT0/capacity"), "95\n").unwrap();
+        std::fs::write(sys.join("sys/class/power_supply/BAT0/power_now"), "0\n").unwrap();
+
+        std::fs::create_dir_all(sys.join("sys/class/platform-profile/platform-profile-0")).unwrap();
+        std::fs::write(
+            sys.join("sys/class/platform-profile/platform-profile-0/name"),
+            "lenovo-wmi-gamezone\n",
+        )
+        .unwrap();
+        std::fs::write(
+            sys.join("sys/class/platform-profile/platform-profile-0/choices"),
+            "low-power balanced performance custom\n",
+        )
+        .unwrap();
+        std::fs::write(
+            sys.join("sys/class/platform-profile/platform-profile-0/profile"),
+            "balanced\n",
+        )
+        .unwrap();
+
+        std::fs::create_dir_all(sys.join("sys/bus/platform/devices/legion")).unwrap();
+        std::fs::write(sys.join("sys/bus/platform/devices/legion/isacfitforoc"), "1\n").unwrap();
+
+        std::fs::create_dir_all(sys.join("sys/class/powercap/intel-rapl:0")).unwrap();
+        std::fs::write(
+            sys.join("sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw"),
+            "55000000\n",
+        )
+        .unwrap();
+        std::fs::write(
+            sys.join("sys/class/powercap/intel-rapl:0/constraint_0_max_power_uw"),
+            "115000000\n",
+        )
+        .unwrap();
+        std::fs::write(
+            sys.join("sys/class/powercap/intel-rapl:0/constraint_1_power_limit_uw"),
+            "115000000\n",
+        )
+        .unwrap();
+
+        // TLP-managed knobs: intel_pstate + P-core + EPP + ASPM + NMI + USB + PCI
+        std::fs::create_dir_all(sys.join("sys/devices/system/cpu/intel_pstate")).unwrap();
+        std::fs::write(sys.join("sys/devices/system/cpu/intel_pstate/no_turbo"), "0\n").unwrap();
+        std::fs::write(sys.join("sys/devices/system/cpu/intel_pstate/max_perf_pct"), "100\n").unwrap();
+        std::fs::write(sys.join("sys/devices/system/cpu/intel_pstate/hwp_dynamic_boost"), "1\n").unwrap();
+        std::fs::create_dir_all(sys.join("sys/devices/cpu_core")).unwrap();
+        std::fs::write(sys.join("sys/devices/cpu_core/cpus"), "0\n").unwrap();
+        std::fs::create_dir_all(sys.join("sys/devices/system/cpu/cpu0/cpufreq")).unwrap();
+        std::fs::write(sys.join("sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq"), "4700000\n").unwrap();
+        std::fs::write(sys.join("sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"), "4700000\n").unwrap();
+        std::fs::write(
+            sys.join("sys/devices/system/cpu/cpu0/cpufreq/energy_performance_available_preferences"),
+            "performance balance_performance balance_power power\n",
+        )
+        .unwrap();
+        std::fs::write(
+            sys.join("sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference"),
+            "balance_performance\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(sys.join("sys/module/pcie_aspm/parameters")).unwrap();
+        std::fs::write(
+            sys.join("sys/module/pcie_aspm/parameters/policy"),
+            "[default] powersave powersupersave\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(sys.join("proc/sys/kernel")).unwrap();
+        std::fs::write(sys.join("proc/sys/kernel/nmi_watchdog"), "1\n").unwrap();
+
+        // Intel iGPU (must stay `on` untouched) + NVIDIA dGPU + root port (must stay `auto` always)
+        let igpu = sys.join("sys/bus/pci/devices/0000:00:02.0");
+        std::fs::create_dir_all(igpu.join("power")).unwrap();
+        std::fs::write(igpu.join("vendor"), "0x8086\n").unwrap();
+        std::fs::write(igpu.join("class"), "0x030000\n").unwrap();
+        std::fs::write(igpu.join("power/control"), "on\n").unwrap();
+
+        let rp = sys.join("sys/devices/pci0000:00/0000:00:01.0");
+        let dgpu = rp.join("0000:01:00.0");
+        std::fs::create_dir_all(rp.join("power")).unwrap();
+        std::fs::create_dir_all(dgpu.join("power")).unwrap();
+        std::fs::write(rp.join("vendor"), "0x8086\n").unwrap();
+        std::fs::write(rp.join("power/control"), "auto\n").unwrap();
+        std::fs::write(dgpu.join("vendor"), "0x10de\n").unwrap();
+        std::fs::write(dgpu.join("class"), "0x030000\n").unwrap();
+        std::fs::write(dgpu.join("power/control"), "auto\n").unwrap();
+        std::fs::write(dgpu.join("power/runtime_status"), "suspended\n").unwrap();
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(sys.join("sys/bus/pci/devices")).unwrap();
+            std::os::unix::fs::symlink(&rp, sys.join("sys/bus/pci/devices/0000:00:01.0")).unwrap();
+            std::os::unix::fs::symlink(&dgpu, sys.join("sys/bus/pci/devices/0000:01:00.0")).unwrap();
+        }
+
+        let cfg_store = ConfigStore::new(root.join("config.toml"));
+        let init_cfg = AppConfig {
+            power_source_debounce_ms: 0,
+            ..Default::default()
+        };
+        cfg_store.save(&init_cfg).unwrap();
+
+        let backend = Arc::new(LinuxBackend::with_root(sys.clone()).unwrap());
+        let rt = DaemonRuntime::new_linux_with_paths(
+            backend,
+            cfg_store,
+            sys.clone(),
+            root.join("run/gpu-mode"),
+            root.join("var/lib/hardware-profile.json"),
+            false,
+        )
+        .await
+        .unwrap();
+
+        // 1. Apply RAPL soft limits + PowerMode::Performance via Legion controls while on AC.
+        let (r1, _) = rt
+            .handle_request(
+                1,
+                IpcRequest {
+                    id: 1,
+                    method: "set_power_mode".to_string(),
+                    params: serde_json::json!({ "mode": "Performance" }),
+                },
+            )
+            .await;
+        assert!(r1.error.is_none());
+
+        let (r2, _) = rt
+            .handle_request(
+                1,
+                IpcRequest {
+                    id: 2,
+                    method: "set_soft_limits".to_string(),
+                    params: serde_json::json!({ "limits": { "cpu_pl1_w": 45, "cpu_pl2_w": 85, "gpu_w": 80 } }),
+                },
+            )
+            .await;
+        assert!(r2.error.is_none());
+
+        // 2. Switch to Battery & trigger poll_once(): BatterySaver preset sets 12W RAPL while
+        //    built-in TLP sets battery knobs without clobbering iGPU (`on`) or dGPU (`auto`).
+        std::fs::write(sys.join("sys/class/power_supply/ADP0/online"), "0\n").unwrap();
+        std::fs::write(sys.join("sys/class/power_supply/BAT0/status"), "Discharging\n").unwrap();
+        rt.poll_once().await;
+
+        assert_eq!(std::fs::read_to_string(sys.join("sys/devices/system/cpu/intel_pstate/no_turbo")).unwrap().trim(), "1");
+        assert_eq!(std::fs::read_to_string(sys.join("sys/devices/system/cpu/intel_pstate/max_perf_pct")).unwrap().trim(), "75");
+        assert_eq!(std::fs::read_to_string(sys.join("sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq")).unwrap().trim(), "2200000");
+        assert_eq!(std::fs::read_to_string(igpu.join("power/control")).unwrap().trim(), "on");
+        assert_eq!(std::fs::read_to_string(dgpu.join("power/control")).unwrap().trim(), "auto");
+        assert_eq!(std::fs::read_to_string(rp.join("power/control")).unwrap().trim(), "auto");
+        assert_eq!(
+            std::fs::read_to_string(sys.join("sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw"))
+                .unwrap()
+                .trim(),
+            "12000000"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

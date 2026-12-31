@@ -2,7 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AppConfig,
   AutomationRunOutcome,
+  BuildBoostResult,
   Capabilities,
+  CloseAction,
   CommandOutcome,
   DeactivateDgpuResult,
   DebugSimAction,
@@ -10,16 +12,32 @@ import type {
   DiagnosticsBundle,
   ExportConfigResult,
   FanCurve,
+  GpuAppProfile,
   GpuWorkingMode,
+  HardwareProfileResult,
   HelloInfo,
   ImportConfigResult,
   KeyboardBacklight,
   PowerMode,
   PresetId,
   QuickActionRunOutcome,
+  RuntimeGpuMode,
+  RuntimeGpuModeResult,
   SoftLimits,
   Toggle,
 } from "./bindings";
+
+export interface DesktopAppEntry {
+  app_id: string;
+  name: string;
+  exec_preview: string;
+  desktop_file: string;
+}
+
+export interface SyncOverridesResult {
+  written: string[];
+  removed: string[];
+}
 
 export interface DisplaySettings {
   brightness_percent: number;
@@ -111,6 +129,53 @@ export function createApi(invoker: DaemonInvoker) {
       return daemonCall<CommandOutcome>("set_gpu_mode", { mode });
     },
 
+    setRuntimeGpuMode(mode: RuntimeGpuMode): Promise<RuntimeGpuModeResult> {
+      return daemonCall<RuntimeGpuModeResult>("set_runtime_gpu_mode", { mode });
+    },
+
+    listGpuApps(): Promise<GpuAppProfile[]> {
+      return daemonCall<GpuAppProfile[]>("list_gpu_apps", {});
+    },
+
+    setGpuApps(apps: GpuAppProfile[]): Promise<GpuAppProfile[]> {
+      return daemonCall<GpuAppProfile[]>("set_gpu_apps", { apps });
+    },
+
+    setBuildBoost(active: boolean, durationSecs: number | null = 900): Promise<BuildBoostResult> {
+      return daemonCall<BuildBoostResult>("set_build_boost", {
+        active,
+        duration_secs: durationSecs,
+      });
+    },
+
+    getHardwareProfile(): Promise<HardwareProfileResult> {
+      return daemonCall<HardwareProfileResult>("get_hardware_profile", {});
+    },
+
+    reprobeHardware(): Promise<HardwareProfileResult> {
+      return daemonCall<HardwareProfileResult>("reprobe_hardware", {});
+    },
+
+    applyPowerOptimizer(): Promise<CommandOutcome> {
+      return daemonCall<CommandOutcome>("apply_power_optimizer", {});
+    },
+
+    listInstalledDesktopApps(): Promise<DesktopAppEntry[]> {
+      return invoker<DesktopAppEntry[]>("list_installed_desktop_apps");
+    },
+
+    syncGpuAppDesktopOverrides(apps: GpuAppProfile[]): Promise<SyncOverridesResult> {
+      return invoker<SyncOverridesResult>("sync_gpu_app_desktop_overrides", { apps });
+    },
+
+    launchWithGpuWrapper(appId: string, binary: string, args: string[] = []): Promise<void> {
+      return invoker<void>("launch_with_gpu_wrapper", {
+        appId,
+        binary,
+        args,
+      });
+    },
+
     deactivateDgpu(): Promise<DeactivateDgpuResult> {
       return daemonCall<DeactivateDgpuResult>("deactivate_dgpu", {});
     },
@@ -149,6 +214,21 @@ export function createApi(invoker: DaemonInvoker) {
 
     debugSimulateRaw(params: Record<string, unknown>): Promise<unknown> {
       return daemonCall<unknown>("debug_simulate", params);
+    },
+
+    confirmCloseAction(action: CloseAction, remember: boolean): Promise<void> {
+      return invoker<void>("confirm_close_action", { action, remember });
+    },
+
+    getAutostartEnabled(): Promise<boolean> {
+      return invoker<boolean>("get_autostart_enabled");
+    },
+
+    setAutostartEnabled(enabled: boolean, startMinimized: boolean): Promise<boolean> {
+      return invoker<boolean>("set_autostart_enabled", {
+        enabled,
+        startMinimized,
+      });
     },
   };
 }

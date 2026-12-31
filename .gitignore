@@ -10,3 +10,5 @@ LEGION_CTL_PLAN.md
 PROJECT_STATUS.md
 ui-spec.md
 .desloppify/
+/design
+/.agents
