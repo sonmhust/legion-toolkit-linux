@@ -12,12 +12,9 @@ import type {
   ThermalGuardConfig,
 } from "../bindings";
 import { applyFeatureAvailability, el, infoTip, noteCallout, svgEl } from "../dom.ts";
-import {
-  applyCommandOutcome,
-  humanAspmPolicy,
-  humanCpuEppPolicy,
-} from "../humanize.ts";
+import { applyCommandOutcome } from "../humanize.ts";
 import { getLanguage, t } from "../i18n/index.ts";
+import { rowIconBadge } from "../icons.ts";
 import { store, type StoreState } from "../store.ts";
 import { showToast } from "../toast.ts";
 
@@ -316,51 +313,70 @@ export class TuningView {
     }
   }
 
-  private async applyLimitsAndCurve(): Promise<void> {
-    const limits: SoftLimits = {
-      cpu_pl1_w: clampInt(this.pl1Draft, 5, 115),
-      cpu_pl2_w: clampInt(Math.max(this.pl1Draft, this.pl2Draft), 5, 115),
-      gpu_w: clampInt(this.gpuCapDraft, 40, 140),
-    };
+  private async applyPowerOptimizerSettings(): Promise<boolean> {
+    const cfgBase = store.getState().config;
+    if (!this.optimizerDraft || !cfgBase) return false;
+    const cfg = structuredClone(cfgBase);
+    cfg.power_optimizer = cloneOptimizer(this.optimizerDraft);
     try {
-      const outcome = await api.setSoftLimits(limits);
-      applyCommandOutcome(outcome);
-      this.limitsDirty = false;
+      const saved = await api.updateConfig(cfg);
+      store.setState({ config: saved });
+      await api.applyPowerOptimizer();
+      this.optimizerDirty = false;
+      this.lastKey = "";
+      this.render(store.getState());
+      return true;
     } catch {
-      showToast(t("errors.softLimits"), "error");
-      return;
+      showToast(t("errors.generic"), "error");
+      return false;
+    }
+  }
+
+  private async applyLimitsAndCurve(): Promise<void> {
+    let hadError = false;
+    const anythingDirty = this.limitsDirty || this.curveDirty || this.optimizerDirty;
+
+    if (this.limitsDirty) {
+      const limits: SoftLimits = {
+        cpu_pl1_w: clampInt(this.pl1Draft, 5, 115),
+        cpu_pl2_w: clampInt(Math.max(this.pl1Draft, this.pl2Draft), 5, 115),
+        gpu_w: clampInt(this.gpuCapDraft, 40, 140),
+      };
+      try {
+        const outcome = await api.setSoftLimits(limits);
+        applyCommandOutcome(outcome);
+        this.limitsDirty = false;
+      } catch {
+        showToast(t("errors.softLimits"), "error");
+        hadError = true;
+      }
     }
 
     if (this.curveDraft && this.curveDirty) {
       const err = validateFanCurveDraft(this.curveDraft);
       if (err) {
         showToast(t("errors.fanCurve"), "error");
-        return;
-      }
-      try {
-        const outcome = await api.setFanCurve(this.curveDraft);
-        applyCommandOutcome(outcome);
-        this.curveDirty = false;
-      } catch {
-        showToast(t("errors.fanCurve"), "error");
-        return;
+        hadError = true;
+      } else {
+        try {
+          const outcome = await api.setFanCurve(this.curveDraft);
+          applyCommandOutcome(outcome);
+          this.curveDirty = false;
+        } catch {
+          showToast(t("errors.fanCurve"), "error");
+          hadError = true;
+        }
       }
     }
 
-    if (this.optimizerDraft && this.optimizerDirty && store.getState().config) {
-      const cfg = structuredClone(store.getState().config!);
-      cfg.power_optimizer = cloneOptimizer(this.optimizerDraft);
-      try {
-        const saved = await api.updateConfig(cfg);
-        store.setState({ config: saved });
-        await api.applyPowerOptimizer();
-        this.optimizerDirty = false;
-      } catch {
-        showToast(t("errors.generic"), "error");
-        return;
-      }
+    if (this.optimizerDirty || !anythingDirty) {
+      const ok = await this.applyPowerOptimizerSettings();
+      if (!ok) hadError = true;
     }
-    showToast(t("tuning.apply"), "success");
+
+    if (!hadError) {
+      showToast(t("tuning.toastApplied"), "success");
+    }
   }
 
   private async saveGpuApps(): Promise<void> {
@@ -373,7 +389,7 @@ export class TuningView {
         cfg.gpu_apps = saved;
         store.setState({ config: cfg });
       }
-      showToast(t("tuning.saveApps"), "success");
+      showToast(t("tuning.toastAppsSaved"), "success");
     } catch {
       showToast(t("errors.generic"), "error");
     }
@@ -776,7 +792,7 @@ export class TuningView {
         ),
         el(
           "div",
-          { class: "seg-pill", style: "width:176px" },
+          { class: "seg-pill", style: "flex-shrink:0" },
           el(
             "button",
             {
@@ -817,9 +833,9 @@ export class TuningView {
             { class: "card-row" },
             el(
               "span",
-              { style: "display:inline-flex;align-items:center;font-size:12.5px" },
-              t("tuning.turbo"),
-              infoTip(t("tuning.turboInfo"))
+              { class: "card-row__info", style: "font-size:13px" },
+              rowIconBadge("spark"),
+              el("span", { style: "display:inline-flex;align-items:center" }, t("tuning.turbo"), infoTip(t("tuning.turboInfo")))
             ),
             el("button", {
               type: "button",
@@ -833,9 +849,9 @@ export class TuningView {
             { class: "card-row" },
             el(
               "span",
-              { style: "display:inline-flex;align-items:center;font-size:12.5px" },
-              t("tuning.epp"),
-              infoTip(t("tuning.eppInfo"))
+              { class: "card-row__info", style: "font-size:13px" },
+              rowIconBadge("cpu"),
+              el("span", { style: "display:inline-flex;align-items:center" }, t("tuning.epp"), infoTip(t("tuning.eppInfo")))
             ),
             el(
               "select",
@@ -848,7 +864,7 @@ export class TuningView {
                   ),
               },
               ...EPP_POLICIES.map((p) =>
-                el("option", { value: p, selected: roleTuning.cpu_epp === p }, humanCpuEppPolicy(p))
+                el("option", { value: p, selected: roleTuning.cpu_epp === p }, t(`tuning.eppPolicies.${p}`))
               )
             )
           ),
@@ -857,9 +873,9 @@ export class TuningView {
             { class: "card-row" },
             el(
               "span",
-              { style: "display:inline-flex;align-items:center;font-size:12.5px" },
-              t("tuning.maxPerf"),
-              infoTip(t("tuning.maxPerfInfo"))
+              { class: "card-row__info", style: "font-size:13px" },
+              rowIconBadge("gauge"),
+              el("span", { style: "display:inline-flex;align-items:center" }, t("tuning.maxPerf"), infoTip(t("tuning.maxPerfInfo")))
             ),
             el(
               "select",
@@ -879,9 +895,9 @@ export class TuningView {
             { class: "card-row" },
             el(
               "span",
-              { style: "display:inline-flex;align-items:center;font-size:12.5px" },
-              t("tuning.pcoreCap"),
-              infoTip(t("tuning.pcoreCapInfo"))
+              { class: "card-row__info", style: "font-size:13px" },
+              rowIconBadge("chip"),
+              el("span", { style: "display:inline-flex;align-items:center" }, t("tuning.pcoreCap"), infoTip(t("tuning.pcoreCapInfo")))
             ),
             el(
               "select",
@@ -893,7 +909,7 @@ export class TuningView {
                   updateRole((rt) => (rt.pcore_max_freq_mhz = val === "" ? null : Number(val)));
                 },
               },
-              el("option", { value: "", selected: roleTuning.pcore_max_freq_mhz === null }, "Uncapped"),
+              el("option", { value: "", selected: roleTuning.pcore_max_freq_mhz === null }, t("tuning.uncapped")),
               ...[1600, 2000, 2200, 2600, 3200, 4000].map((mhz) =>
                 el(
                   "option",
@@ -908,9 +924,9 @@ export class TuningView {
             { class: "card-row" },
             el(
               "span",
-              { style: "display:inline-flex;align-items:center;font-size:12.5px" },
-              t("tuning.aspm"),
-              infoTip(t("tuning.aspmInfo"))
+              { class: "card-row__info", style: "font-size:13px" },
+              rowIconBadge("disk"),
+              el("span", { style: "display:inline-flex;align-items:center" }, t("tuning.aspm"), infoTip(t("tuning.aspmInfo")))
             ),
             el(
               "select",
@@ -923,7 +939,7 @@ export class TuningView {
                   ),
               },
               ...ASPM_POLICIES.map((p) =>
-                el("option", { value: p, selected: roleTuning.pcie_aspm === p }, humanAspmPolicy(p))
+                el("option", { value: p, selected: roleTuning.pcie_aspm === p }, t(`tuning.aspmPolicies.${p}`))
               )
             )
           ),
@@ -932,9 +948,9 @@ export class TuningView {
             { class: "card-row" },
             el(
               "span",
-              { style: "display:inline-flex;align-items:center;font-size:12.5px" },
-              t("tuning.usbSuspend"),
-              infoTip(t("tuning.usbSuspendInfo"))
+              { class: "card-row__info", style: "font-size:13px" },
+              rowIconBadge("usb"),
+              el("span", { style: "display:inline-flex;align-items:center" }, t("tuning.usbSuspend"), infoTip(t("tuning.usbSuspendInfo")))
             ),
             el("button", {
               type: "button",
@@ -946,7 +962,12 @@ export class TuningView {
           el(
             "div",
             { class: "card-row" },
-            el("span", { style: "font-size:12.5px" }, t("tuning.wifiPs")),
+            el(
+              "span",
+              { class: "card-row__info", style: "font-size:13px" },
+              rowIconBadge("wifi"),
+              el("span", undefined, t("tuning.wifiPs"))
+            ),
             el("button", {
               type: "button",
               class: `toggle-switch${roleTuning.wifi_power_save ? " is-on" : ""}`,
@@ -959,9 +980,9 @@ export class TuningView {
             { class: "card-row" },
             el(
               "span",
-              { style: "display:inline-flex;align-items:center;font-size:12.5px" },
-              t("tuning.nmiOff"),
-              infoTip(t("tuning.nmiOffInfo"))
+              { class: "card-row__info", style: "font-size:13px" },
+              rowIconBadge("activity"),
+              el("span", { style: "display:inline-flex;align-items:center" }, t("tuning.nmiOff"), infoTip(t("tuning.nmiOffInfo")))
             ),
             el("button", {
               type: "button",
@@ -980,7 +1001,7 @@ export class TuningView {
             el(
               "summary",
               undefined,
-              el("span", undefined, t("tuning.hwp")),
+              el("span", undefined, t("tuning.advancedPowerTitle")),
               el("span", { class: "badge badge-neutral tabular" }, `${opt.build_boost_battery_pct}%`)
             ),
             el(
@@ -1052,6 +1073,26 @@ export class TuningView {
           )
         );
       }
+      optCard.appendChild(
+        el(
+          "div",
+          { style: "display:flex;justify-content:flex-end;margin-top:4px" },
+          el(
+            "button",
+            {
+              type: "button",
+              class: `btn btn-sm${this.optimizerDirty ? " btn--primary" : ""}`,
+              disabled,
+              onclick: () => {
+                void this.applyPowerOptimizerSettings().then((ok) => {
+                  if (ok) showToast(t("tuning.toastOptimizerSaved"), "success");
+                });
+              },
+            },
+            t("tuning.applyOptimizer")
+          )
+        )
+      );
     }
     applyFeatureAvailability(optCard, profile, "power_optimizer", t("status.unavailable"));
 
@@ -1163,19 +1204,19 @@ export class TuningView {
               el(
                 "div",
                 { class: "kpi-box" },
-                el("div", { class: "kpi-box__label" }, "CPU Trigger"),
+                el("div", { class: "kpi-box__label" }, t("tuning.thermalCpuTrigger")),
                 el("div", { class: "kpi-box__val" }, `${guard.cpu_trigger_c}°C`)
               ),
               el(
                 "div",
                 { class: "kpi-box" },
-                el("div", { class: "kpi-box__label" }, "GPU Trigger"),
+                el("div", { class: "kpi-box__label" }, t("tuning.thermalGpuTrigger")),
                 el("div", { class: "kpi-box__val" }, `${guard.gpu_trigger_c}°C`)
               ),
               el(
                 "div",
                 { class: "kpi-box" },
-                el("div", { class: "kpi-box__label" }, "Step Reduction"),
+                el("div", { class: "kpi-box__label" }, t("tuning.thermalStepDown")),
                 el("div", { class: "kpi-box__val" }, `-${guard.step_w} W`)
               )
             )
@@ -1185,8 +1226,8 @@ export class TuningView {
 
     this.container.replaceChildren(
       head,
-      el("div", { class: "grid-2" }, limitsCard, curveCard),
       el("div", { class: "grid-2" }, optCard, gpuAppsCard),
+      el("div", { class: "grid-2" }, limitsCard, curveCard),
       guardBox
     );
   }

@@ -3,6 +3,7 @@ import type { GpuWorkingMode, KeyboardBacklight, Toggle } from "../bindings";
 import { applyFeatureAvailability, el, infoTip, noteCallout } from "../dom.ts";
 import { applyCommandOutcome, isToggleSupported } from "../humanize.ts";
 import { getLanguage, t } from "../i18n/index.ts";
+import { rowIconBadge, type RowIconName } from "../icons.ts";
 import { store, type StoreState } from "../store.ts";
 import { showToast } from "../toast.ts";
 
@@ -127,10 +128,7 @@ export class HardwareView {
     try {
       const outcome = await api.setGpuMode(mode);
       applyCommandOutcome(outcome);
-      showToast(
-        t("hardware.biosMuxWarn", { mode: mode === "HybridIgpuOnly" ? "iGPU Only" : mode }),
-        "warn"
-      );
+      showToast(t("hardware.biosMuxSwitched", { mode: t(`hardware.biosModes.${mode}`) }), "warn");
     } catch {
       showToast(t("errors.generic"), "error");
     }
@@ -156,6 +154,8 @@ export class HardwareView {
 
     // Battery & USB Power Card
     const batteryCard = el("div", { class: "card" });
+    const batteryIconFor = (toggle: Toggle): RowIconName =>
+      toggle === "Conservation" ? "batteryShield" : toggle === "RapidCharge" ? "bolt" : "usb";
     for (const toggle of ["Conservation", "RapidCharge", "UsbAlwaysOn"] as Toggle[]) {
       const active = toggleValue(state, toggle);
       const supported = isToggleSupported(toggle, caps);
@@ -165,6 +165,7 @@ export class HardwareView {
         el(
           "div",
           { class: "card-row__info" },
+          rowIconBadge(batteryIconFor(toggle)),
           el(
             "div",
             undefined,
@@ -344,11 +345,12 @@ export class HardwareView {
       el(
         "div",
         { class: "card-row__info" },
+        rowIconBadge("keyboard"),
         el(
           "div",
           undefined,
           el("div", { class: "card-row__label" }, t("hardware.kbdLight")),
-          el("div", { class: "card-row__desc" }, t("hardware.kbdTitle"))
+          el("div", { class: "card-row__desc" }, t("hardware.kbdLightDesc"))
         )
       ),
       el(
@@ -382,11 +384,12 @@ export class HardwareView {
       el(
         "div",
         { class: "card-row__info" },
+        rowIconBadge("lock"),
         el(
           "div",
           undefined,
-          el("div", { class: "card-row__label" }, t("hardware.kbdTitle")),
-          el("div", { class: "card-row__desc" }, t("hardware.subtitle"))
+          el("div", { class: "card-row__label" }, t("hardware.locksTitle")),
+          el("div", { class: "card-row__desc" }, t("hardware.locksDesc"))
         )
       ),
       el(
@@ -426,20 +429,20 @@ export class HardwareView {
           t("hardware.biosMuxTitle"),
           infoTip(t("hardware.biosMuxInfo"))
         ),
-        el("span", { class: "badge badge-neutral" }, biosMode === "HybridIgpuOnly" ? "iGPU Only" : biosMode)
+        el("span", { class: "badge badge-neutral" }, t(`hardware.biosModes.${biosMode}`))
       ),
       el(
         "div",
         { class: "adv-details__body", style: "display:flex;flex-direction:column;gap:10px" },
-        noteCallout(t("hardware.biosMuxWarn", { mode: biosMode }), true),
+        noteCallout(t("hardware.biosMuxWarn", { mode: t(`hardware.biosModes.${biosMode}`) }), true),
         el(
           "div",
           { class: "seg-pill" },
           ...(
             [
-              ["Hybrid", "Hybrid"],
-              ["HybridIgpuOnly", "iGPU Only"],
-              ["DedicatedGpu", "Dedicated GPU"],
+              ["Hybrid", t("hardware.biosModes.Hybrid")],
+              ["HybridIgpuOnly", t("hardware.biosModes.HybridIgpuOnly")],
+              ["DedicatedGpu", t("hardware.biosModes.DedicatedGpu")],
             ] as Array<[GpuWorkingMode, string]>
           ).map(([mode, label]) =>
             el(

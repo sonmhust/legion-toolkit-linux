@@ -3,6 +3,7 @@ import type { PowerMode, PresetId, RuntimeGpuMode, Toggle } from "../bindings";
 import { applyFeatureAvailability, el, infoTip } from "../dom.ts";
 import { applyCommandOutcome, isToggleSupported, powerModeBlockReason } from "../humanize.ts";
 import { getLanguage, t } from "../i18n/index.ts";
+import { rowIconBadge } from "../icons.ts";
 import { store, type StoreState } from "../store.ts";
 import { showToast } from "../toast.ts";
 
@@ -218,7 +219,15 @@ export class DashboardView {
             onclick: () =>
               void api
                 .setBuildBoost(!boostActive, 900)
-                .then((res) => store.updateBuildBoost(res.active, res.expires_at_ms))
+                .then((res) => {
+                  store.updateBuildBoost(res.active, res.expires_at_ms);
+                  showToast(
+                    res.active
+                      ? t("overview.toastBoostOn", { pct: boostPct })
+                      : t("overview.toastBoostOff"),
+                    "success"
+                  );
+                })
                 .catch(() => showToast(t("errors.generic"), "error")),
           },
           boostActive ? t("overview.boostOn", { pct: boostPct }) : t("overview.boostOff")
@@ -356,10 +365,11 @@ export class DashboardView {
 
     // Battery & Charger KPI Card
     const tel = ds?.telemetry;
-    const healthStr =
-      tel?.battery_health_percent !== null && tel?.battery_health_percent !== undefined
-        ? `${tel.battery_health_percent.toFixed(1)}%`
-        : "--";
+    const hasHealth =
+      tel?.battery_health_percent !== null && tel?.battery_health_percent !== undefined;
+    const healthBadgeText = hasHealth
+      ? t("overview.batteryHealth", { pct: tel.battery_health_percent!.toFixed(1) })
+      : t("overview.batteryHealthUnknown");
     const whStr =
       tel?.battery_energy_now_wh !== null && tel?.battery_energy_now_wh !== undefined
         ? `${tel.battery_energy_now_wh.toFixed(1)} Wh`
@@ -392,7 +402,7 @@ export class DashboardView {
             tel ? `${Math.round(tel.battery_percent)}% · ${chargeLabel}` : "--"
           )
         ),
-        el("span", { class: "badge badge--cool tabular" }, t("overview.batteryHealth", { pct: healthStr }))
+        el("span", { class: "badge badge--cool tabular" }, healthBadgeText)
       ),
       el(
         "div",
@@ -432,6 +442,7 @@ export class DashboardView {
         el(
           "div",
           { class: "card-row__info" },
+          rowIconBadge(toggle === "Conservation" ? "batteryShield" : "bolt"),
           el(
             "div",
             undefined,
@@ -464,6 +475,7 @@ export class DashboardView {
         el(
           "div",
           { class: "card-row__info" },
+          rowIconBadge("refresh"),
           el(
             "div",
             undefined,
@@ -507,6 +519,7 @@ export class DashboardView {
       el(
         "div",
         { class: "card-row__info" },
+        rowIconBadge("keyboard"),
         el(
           "div",
           undefined,

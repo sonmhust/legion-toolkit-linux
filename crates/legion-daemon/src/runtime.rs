@@ -18,7 +18,8 @@ use legion_core::{
     PolicyError, PolicyWarning, PowerMode, PowerSource, PowerSourceDebouncer, PresetId,
     QuickActionRunOutcome, ReleaseGpuLeaseParams, RunQuickActionParams, RuntimeGpuMode,
     RuntimeGpuModeResult, SetBuildBoostParams, SetGpuAppsParams, SetRuntimeGpuModeParams,
-    SoftLimits, Telemetry, ThermalGuard, Toggle, ToggleStates, AUTOMATION_DELAY_MAX_MS,
+    SoftLimits, Telemetry, ThermalGuard, Toggle, ToggleStates, UiLanguage,
+    AUTOMATION_DELAY_MAX_MS,
     DEFAULT_GPU_MODE_FILE, DEFAULT_HARDWARE_PROFILE_PATH, IPC_METHOD_ACQUIRE_GPU_LEASE,
     IPC_METHOD_APPLY_POWER_OPTIMIZER, IPC_METHOD_DEACTIVATE_DGPU, IPC_METHOD_EXPORT_CONFIG,
     IPC_METHOD_GET_DIAGNOSTICS, IPC_METHOD_GET_HARDWARE_PROFILE, IPC_METHOD_IMPORT_CONFIG,
@@ -517,11 +518,29 @@ impl RuntimeInner {
             });
         }
         if actual_mode != prev_mode && reason != "startup" {
+            let (title, body) = match self.config.ui_language {
+                UiLanguage::Vi => {
+                    let mode_vi = match actual_mode {
+                        PowerMode::Quiet => "Yên tĩnh",
+                        PowerMode::Balanced => "Cân bằng",
+                        PowerMode::Performance => "Hiệu năng",
+                        PowerMode::Custom => "Tùy chỉnh",
+                    };
+                    (
+                        "LegionLinuxToolkit",
+                        format!("Đã chuyển sang cấu hình {} ({mode_vi}).", preset.name),
+                    )
+                }
+                UiLanguage::En => (
+                    "LegionLinuxToolkit",
+                    format!("Switched to {} ({actual_mode:?}).", preset.name),
+                ),
+            };
             self.emit_notification(
                 events_tx,
                 self.config.notifications.on_power_mode,
-                "Legion Ctl",
-                format!("Switched to {} ({actual_mode:?})", preset.name),
+                title,
+                body,
             );
         }
         let _ = events_tx.send(IpcEvent::StateChanged(state.clone()));
@@ -840,11 +859,24 @@ impl RuntimeInner {
             skipped_steps: batch.skipped_steps,
         });
         if batch.applied_steps > 0 {
+            let (title, body) = match self.config.ui_language {
+                UiLanguage::Vi => (
+                    "Tự động hóa đã chạy",
+                    format!(
+                        "Đã áp dụng quy tắc '{}' ({} bước).",
+                        rule.id, batch.applied_steps
+                    ),
+                ),
+                UiLanguage::En => (
+                    "Automation ran",
+                    format!("Ran '{}' ({} steps).", rule.id, batch.applied_steps),
+                ),
+            };
             self.emit_notification(
                 events_tx,
                 self.config.notifications.on_automation,
-                "Automation Executed",
-                format!("Rule '{}' ran ({} steps)", rule.id, batch.applied_steps),
+                title,
+                body,
             );
         }
         let _ = events_tx.send(IpcEvent::StateChanged(state.clone()));
@@ -1801,22 +1833,43 @@ impl DaemonRuntime {
         if let Some(preset_id) = inner.debouncer.evaluate(telemetry.power_source, now_ms) {
             inner.manual_override = false;
             if telemetry.power_source == PowerSource::AcLowWattage {
-                inner.emit_notification(
-                    &self.events_tx,
-                    inner.config.notifications.on_charger,
-                    "Low-Wattage Charger Detected",
-                    "Switched to AC low-wattage power profile",
-                );
-            } else if prev_source.is_ac() != telemetry.power_source.is_ac() {
-                let msg = if telemetry.power_source.is_ac() {
-                    "AC power connected"
-                } else {
-                    "Switched to battery power"
+                let (title, body) = match inner.config.ui_language {
+                    UiLanguage::Vi => (
+                        "Đang dùng sạc 170W",
+                        "Đã chuyển sang cấu hình êm để tránh sụt pin.",
+                    ),
+                    UiLanguage::En => (
+                        "170W charger connected",
+                        "Switched to a cooler profile to avoid battery drain.",
+                    ),
                 };
                 inner.emit_notification(
                     &self.events_tx,
                     inner.config.notifications.on_charger,
-                    "Power Source Changed",
+                    title,
+                    body,
+                );
+            } else if prev_source.is_ac() != telemetry.power_source.is_ac() {
+                let (title, msg) = match inner.config.ui_language {
+                    UiLanguage::Vi => {
+                        if telemetry.power_source.is_ac() {
+                            ("Đã cắm sạc", "Đã chuyển sang cấu hình dùng sạc.")
+                        } else {
+                            ("Đang dùng pin", "Đã bật chế độ tiết kiệm pin.")
+                        }
+                    }
+                    UiLanguage::En => {
+                        if telemetry.power_source.is_ac() {
+                            ("Charger connected", "Switched to plugged-in profile.")
+                        } else {
+                            ("Running on battery", "Switched to battery-saving profile.")
+                        }
+                    }
+                };
+                inner.emit_notification(
+                    &self.events_tx,
+                    inner.config.notifications.on_charger,
+                    title,
                     msg,
                 );
             }
@@ -2005,18 +2058,44 @@ impl DaemonRuntime {
                     cpu_temp_c: telemetry.cpu_temp_c,
                     gpu_temp_c: telemetry.gpu_temp_c,
                 });
-                let body = if step > 0 {
-                    format!(
-                        "Thermal Guard stepped down power limits (step {step}, CPU {:.0}°C)",
-                        telemetry.cpu_temp_c
-                    )
-                } else {
-                    "Thermal Guard recovered — normal power limits restored".to_string()
+                let (title, body) = match inner.config.ui_language {
+                    UiLanguage::Vi => {
+                        if step > 0 {
+                            (
+                                "Bảo vệ nhiệt đang bật",
+                                format!(
+                                    "Máy đang nóng (CPU {:.0}°C), đã hạ nhẹ công suất bước {step}.",
+                                    telemetry.cpu_temp_c
+                                ),
+                            )
+                        } else {
+                            (
+                                "Nhiệt độ đã ổn định",
+                                "Đã trả lại mức công suất bình thường.".to_string(),
+                            )
+                        }
+                    }
+                    UiLanguage::En => {
+                        if step > 0 {
+                            (
+                                "Cooling protection active",
+                                format!(
+                                    "Running warm (CPU {:.0}°C). Lowered power step {step}.",
+                                    telemetry.cpu_temp_c
+                                ),
+                            )
+                        } else {
+                            (
+                                "Temperatures normal",
+                                "Restored normal power limits.".to_string(),
+                            )
+                        }
+                    }
                 };
                 inner.emit_notification(
                     &self.events_tx,
                     inner.config.notifications.on_thermal_guard,
-                    "Thermal Guard",
+                    title,
                     body,
                 );
                 let _ = self.events_tx.send(IpcEvent::StateChanged(inner.device_state()));
@@ -2109,11 +2188,26 @@ impl DaemonRuntime {
                 inner.last_telemetry.power_mode = actual;
                 inner.manual_override = true;
                 if actual != prev_mode {
+                    let (title, body) = match inner.config.ui_language {
+                        UiLanguage::Vi => {
+                            let mode_vi = match actual {
+                                PowerMode::Quiet => "Yên tĩnh",
+                                PowerMode::Balanced => "Cân bằng",
+                                PowerMode::Performance => "Hiệu năng",
+                                PowerMode::Custom => "Tùy chỉnh",
+                            };
+                            ("Đã đổi chế độ nguồn", format!("Đang chạy chế độ {mode_vi}."))
+                        }
+                        UiLanguage::En => (
+                            "Power mode changed",
+                            format!("Now running {actual:?} mode."),
+                        ),
+                    };
                     inner.emit_notification(
                         &self.events_tx,
                         inner.config.notifications.on_power_mode,
-                        "Power Mode Changed",
-                        format!("Switched to {actual:?} mode"),
+                        title,
+                        body,
                     );
                 }
                 let state = inner.device_state();

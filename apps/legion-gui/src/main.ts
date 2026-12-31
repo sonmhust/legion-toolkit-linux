@@ -1,3 +1,4 @@
+import "./styles/fonts.css";
 import "./styles/base.css";
 import "./styles/components.css";
 
@@ -18,7 +19,6 @@ import {
   formatClockTime,
   formatDrainRange,
   formatDurationMins,
-  humanPowerSource,
   humanWarning,
 } from "./humanize.ts";
 import { getLanguage, setLanguage, t } from "./i18n/index.ts";
@@ -67,6 +67,13 @@ function applyStaticTranslations(): void {
     if (!key) return;
     setElementText(node, t(key));
   });
+  document.querySelectorAll<HTMLElement>("[data-i18n-title]").forEach((node) => {
+    const key = node.dataset.i18nTitle;
+    if (!key) return;
+    const text = t(key);
+    if (node.getAttribute("title") !== text) node.setAttribute("title", text);
+    if (node.getAttribute("aria-label") !== text) node.setAttribute("aria-label", text);
+  });
 }
 
 function syncPopoverState(btnId: string, popoverId: string, isOpen: boolean): void {
@@ -93,22 +100,22 @@ function ensurePowerInfoBatteryRows(): void {
   const summary = document.getElementById("power-info-summary");
   if (!body || document.getElementById("power-info-battery-ext")) return;
 
-  const rows: Array<{ rowId: string; valId: string; label: string }> = [
-    { rowId: "power-info-row-health", valId: "power-info-health", label: t("overview.batteryTitle") },
-    { rowId: "power-info-row-cycles", valId: "power-info-cycles", label: t("overview.batteryCycles") },
-    { rowId: "power-info-row-remaining", valId: "power-info-remaining", label: "Time Remaining" },
-    { rowId: "power-info-row-since", valId: "power-info-since", label: "On battery since" },
-    { rowId: "power-info-row-drain", valId: "power-info-drain", label: t("overview.batteryRate") },
+  const rows: Array<{ rowId: string; valId: string; i18nKey: string }> = [
+    { rowId: "power-info-row-health", valId: "power-info-health", i18nKey: "telemetry.batteryHealthLabel" },
+    { rowId: "power-info-row-cycles", valId: "power-info-cycles", i18nKey: "overview.batteryCycles" },
+    { rowId: "power-info-row-remaining", valId: "power-info-remaining", i18nKey: "telemetry.timeRemaining" },
+    { rowId: "power-info-row-since", valId: "power-info-since", i18nKey: "telemetry.onBatterySince" },
+    { rowId: "power-info-row-drain", valId: "power-info-drain", i18nKey: "overview.batteryRate" },
   ];
 
   const ext = el(
     "div",
     { id: "power-info-battery-ext", class: "popover-ext-group" },
-    ...rows.map(({ rowId, valId, label }) =>
+    ...rows.map(({ rowId, valId, i18nKey }) =>
       el(
         "div",
         { id: rowId, class: "popover-kv hidden" },
-        el("span", { class: "popover-kv__key" }, label),
+        el("span", { class: "popover-kv__key", "data-i18n": i18nKey }, t(i18nKey)),
         el("span", { class: "popover-kv__val tabular", id: valId }, "--")
       )
     )
@@ -211,8 +218,8 @@ function renderSidebarFooterAndGpuBadge(state: StoreState): void {
   }
   setElementText(modeVal, t(`powerModes.${mode}`));
 
-  const src = humanPowerSource(ds.telemetry.power_source);
-  setElementText(srcVal, `${src.short} · ${Math.round(ds.telemetry.battery_percent)}%`);
+  const srcLabel = t(`powerSources.${ds.telemetry.power_source}`);
+  setElementText(srcVal, `${srcLabel} · ${Math.round(ds.telemetry.battery_percent)}%`);
 
   const gpuAwake = ds.dgpu_status.state === "Active";
   setElementText(gpuVal, gpuAwake ? t("telemetry.gpuSidebarActive") : t("telemetry.gpuSidebarOff"));
@@ -221,12 +228,12 @@ function renderSidebarFooterAndGpuBadge(state: StoreState): void {
     if (ds.runtime_gpu_mode === "IntegratedOnly") {
       badge.className = "badge badge--cool";
       setElementText(badge, t("telemetry.gpuBadgeOff"));
-    } else if (ds.runtime_gpu_mode === "Hybrid" && !gpuAwake) {
-      badge.className = "badge badge--info";
-      setElementText(badge, t("telemetry.gpuBadgeHybrid"));
-    } else {
+    } else if (ds.runtime_gpu_mode === "Hybrid") {
       badge.className = gpuAwake ? "badge badge--warm" : "badge badge--info";
       setElementText(badge, gpuAwake ? t("telemetry.gpuBadgeActive") : t("telemetry.gpuBadgeHybrid"));
+    } else {
+      badge.className = gpuAwake ? "badge badge--warm" : "badge badge--info";
+      setElementText(badge, gpuAwake ? t("telemetry.gpuBadgeActive") : t("telemetry.gpuBadgeReady"));
     }
   }
 }
@@ -235,10 +242,13 @@ function renderPowerInfoPopover(state: StoreState): void {
   const connEl = document.getElementById("power-info-conn");
   if (connEl) {
     if (state.connected) {
-      setElementText(connEl, state.backend === "mock" ? "Simulator" : "Connected");
+      setElementText(
+        connEl,
+        state.backend === "mock" ? t("telemetry.simulator") : t("telemetry.connected")
+      );
       connEl.className = "badge badge--cool";
     } else {
-      setElementText(connEl, "Reconnecting");
+      setElementText(connEl, t("telemetry.reconnectingShort"));
       connEl.className = "badge badge--hot";
     }
   }
@@ -253,8 +263,8 @@ function renderPowerInfoPopover(state: StoreState): void {
   }
 
   const tel = ds.telemetry;
-  const srcInfo = humanPowerSource(tel.power_source);
-  setElementText(document.getElementById("power-info-source"), srcInfo.short);
+  const srcLabel = t(`powerSources.${tel.power_source}`);
+  setElementText(document.getElementById("power-info-source"), srcLabel);
   setElementText(
     document.getElementById("power-info-hz"),
     `${state.display?.refresh_hz ?? ds.target_refresh_hz} Hz`
@@ -262,7 +272,7 @@ function renderPowerInfoPopover(state: StoreState): void {
   setElementText(document.getElementById("power-info-mode"), t(`powerModes.${tel.power_mode}`));
   setElementText(
     document.getElementById("power-info-summary"),
-    `${srcInfo.short} · ${t(`powerModes.${tel.power_mode}`)}`
+    `${srcLabel} · ${t(`powerModes.${tel.power_mode}`)}`
   );
 
   setPopoverKvRow("power-info-row-health", "power-info-health", formatBatteryHealth(tel));
@@ -288,8 +298,25 @@ function renderPowerInfoPopover(state: StoreState): void {
   );
 }
 
+function localizedWarning(code: string, rawMessage: string): { title: string; body: string } {
+  const key =
+    code === "PolicyWarning"
+      ? rawMessage.toLowerCase().includes("custom")
+        ? "PolicyWarningCustom"
+        : "PolicyWarningPerf"
+      : code;
+  const titleKey = `warnings.${key}.title`;
+  const bodyKey = `warnings.${key}.body`;
+  const locTitle = t(titleKey);
+  const locBody = t(bodyKey);
+  if (locTitle !== titleKey && locBody !== bodyKey) {
+    return { title: locTitle, body: locBody };
+  }
+  return humanWarning(code, rawMessage);
+}
+
 function buildWarningItem(w: WarningItem, popover: boolean): HTMLDivElement {
-  const friendly = humanWarning(w.code, w.message);
+  const friendly = localizedWarning(w.code, w.message);
   return el(
     "div",
     { class: popover ? "alert-entry" : "warning-item" },

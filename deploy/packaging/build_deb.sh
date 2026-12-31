@@ -561,7 +561,7 @@ if [ "$1" = "configure" ] || [ "$1" = "triggered" ]; then
     fi
 
     # 6. Configure NVIDIA RTD3 modprobe + systemd-suspend nofreeze drop-in + nvidia suspend/resume/hibernate
-    MODPROBE_CONTENT="# Managed by LegionLinuxToolkit (v1.1.0)
+    MODPROBE_CONTENT="# Managed by LegionLinuxToolkit (v2.1.1)
 # Enable RTD3 fine-grained dynamic power management (D3cold ~0.00 W idle)
 # and preserve video memory across suspend/resume.
 options nvidia NVreg_DynamicPowerManagement=0x02 NVreg_DynamicPowerManagementVideoMemoryThreshold=0"
@@ -640,7 +640,7 @@ BL_EOF
 
     if [ "$EDID_VALID" -eq 1 ]; then
         EDID_HOOK_CONTENT='#!/bin/sh
-# Managed by LegionLinuxToolkit (v1.1.0)
+# Managed by LegionLinuxToolkit (v2.1.1)
 PREREQ=""
 prereqs() { echo "$PREREQ"; }
 case "$1" in prereqs) prereqs; exit 0 ;; esac
@@ -662,7 +662,7 @@ fi'
         if [ "$EDID_VALID" -eq 1 ]; then
             GRUB_FLAGS="${GRUB_FLAGS} drm.edid_firmware=eDP-1:edid/legion-edp.bin"
         fi
-        GRUB_DROPIN_CONTENT="# Managed by LegionLinuxToolkit (v1.1.0)
+        GRUB_DROPIN_CONTENT="# Managed by LegionLinuxToolkit (v2.1.1)
 # Intel i915 PSR/FBC/backlight, PCIe ASPM, and validated eDP-1 EDID anti-striping.
 GRUB_CMDLINE_LINUX_DEFAULT=\"\${GRUB_CMDLINE_LINUX_DEFAULT} ${GRUB_FLAGS}\""
         if write_if_changed "/etc/default/grub.d/90-legion-linux-toolkit.cfg" "0644" "${GRUB_DROPIN_CONTENT}"; then

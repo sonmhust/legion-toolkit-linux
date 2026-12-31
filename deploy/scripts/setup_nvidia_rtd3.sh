@@ -145,7 +145,7 @@ validate_edid() {
     return 0
 }
 
-log_info "=== LegionLinuxToolkit v1.1.0: NVIDIA RTD3 / D3cold Setup ==="
+log_info "=== LegionLinuxToolkit v2.1.1: NVIDIA RTD3 / D3cold Setup ==="
 if [[ "$DRY_RUN" -eq 1 ]]; then
     log_info "Running in DRY-RUN mode (no changes will be made)."
 fi
@@ -310,7 +310,7 @@ fi
 
 # 6. Write NVIDIA RTD3 modprobe config
 log_info "Step 6/8: Writing NVIDIA RTD3 modprobe configuration..."
-MODPROBE_CONTENT="# Managed by LegionLinuxToolkit (v1.1.0)
+MODPROBE_CONTENT="# Managed by LegionLinuxToolkit (v2.1.1)
 # Enable RTD3 fine-grained dynamic power management (D3cold ~0.00 W idle)
 # and preserve video memory across suspend/resume.
 options nvidia NVreg_DynamicPowerManagement=0x02 NVreg_DynamicPowerManagementVideoMemoryThreshold=0"

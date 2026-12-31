@@ -2,6 +2,7 @@ import { api } from "../api.ts";
 import type { AppConfig, CloseAction, UiLanguage, UiTheme } from "../bindings";
 import { el, infoTip, noteCallout } from "../dom.ts";
 import { getLanguage, setLanguage, t } from "../i18n/index.ts";
+import { rowIconBadge } from "../icons.ts";
 import { store, type StoreState } from "../store.ts";
 import { showToast } from "../toast.ts";
 
@@ -81,7 +82,7 @@ export class SettingsView {
       const a = el("a", { href: url, download: "legion-linux-toolkit-config.toml" });
       a.click();
       URL.revokeObjectURL(url);
-      showToast(t("settings.exportCfg"), "success");
+      showToast(t("settings.toastExported"), "success");
     } catch {
       showToast(t("errors.generic"), "error");
     }
@@ -100,7 +101,7 @@ export class SettingsView {
           store.setState({ config: res.config });
           applyThemeToDocument(res.config.ui_theme);
           setLanguage(res.config.ui_language);
-          showToast(t("settings.importCfg"), "success");
+          showToast(t("settings.toastImported"), "success");
         } catch {
           showToast(t("errors.generic"), "error");
         }
@@ -118,7 +119,7 @@ export class SettingsView {
       const a = el("a", { href: url, download: "legion-diagnostics.json" });
       a.click();
       URL.revokeObjectURL(url);
-      showToast(t("settings.diagnostics"), "success");
+      showToast(t("settings.toastDiagnostics"), "success");
     } catch {
       showToast(t("errors.generic"), "error");
     }
@@ -192,6 +193,7 @@ export class SettingsView {
         el(
           "div",
           { class: "card-row__info" },
+          rowIconBadge("power"),
           el(
             "div",
             undefined,
@@ -213,6 +215,7 @@ export class SettingsView {
         el(
           "div",
           { class: "card-row__info" },
+          rowIconBadge("tray"),
           el(
             "div",
             undefined,
@@ -235,6 +238,7 @@ export class SettingsView {
         el(
           "div",
           { class: "card-row__info" },
+          rowIconBadge("activity"),
           el(
             "div",
             undefined,
@@ -274,6 +278,7 @@ export class SettingsView {
         el(
           "div",
           { class: "card-row__info" },
+          rowIconBadge("palette"),
           el(
             "div",
             undefined,
@@ -326,12 +331,22 @@ export class SettingsView {
       el(
         "div",
         { class: "card-row" },
-        el("div", { class: "card-row__label" }, t("settings.safetyTitle")),
+        el(
+          "div",
+          { class: "card-row__info" },
+          rowIconBadge("bell"),
+          el(
+            "div",
+            undefined,
+            el("div", { class: "card-row__label" }, t("settings.notificationsTitle")),
+            el("div", { class: "card-row__desc" }, t("settings.notificationsDesc"))
+          )
+        ),
         el("button", {
           type: "button",
           class: `toggle-switch${cfg?.notifications.enabled ? " is-on" : ""}`,
           disabled,
-          "aria-label": t("settings.safetyTitle"),
+          "aria-label": t("settings.notificationsTitle"),
           onclick: () =>
             void this.saveConfig((c) => ({
               ...c,
@@ -345,11 +360,12 @@ export class SettingsView {
         el(
           "div",
           { class: "card-row__info" },
+          rowIconBadge("sliders"),
           el(
             "div",
             undefined,
-            el("div", { class: "card-row__label" }, "Auto-Switch Preset & Refresh Rate"),
-            el("div", { class: "card-row__desc" }, t("automation.subtitle"))
+            el("div", { class: "card-row__label" }, t("settings.autoSwitchTitle")),
+            el("div", { class: "card-row__desc" }, t("settings.autoSwitchDesc"))
           )
         ),
         el(
@@ -364,7 +380,7 @@ export class SettingsView {
               onclick: () =>
                 void this.saveConfig((c) => ({ ...c, auto_switch_preset: !c.auto_switch_preset })),
             },
-            "Preset"
+            t("settings.autoSwitchPreset")
           ),
           el(
             "button",
@@ -378,7 +394,7 @@ export class SettingsView {
                   auto_switch_refresh_rate: !c.auto_switch_refresh_rate,
                 })),
             },
-            "Refresh Rate"
+            t("settings.autoSwitchRefresh")
           )
         )
       )
@@ -416,7 +432,7 @@ export class SettingsView {
                   .reprobeHardware()
                   .then((res) => {
                     store.updateHardwareProfile(res.profile);
-                    showToast(t("settings.reprobe"), "success");
+                    showToast(t("settings.toastReprobed"), "success");
                   })
                   .catch(() => showToast(t("errors.generic"), "error")),
             },

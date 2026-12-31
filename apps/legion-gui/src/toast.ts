@@ -83,7 +83,7 @@ export function showToast(message: string, kind: ToastKind = "success"): void {
   const toast = document.createElement("button");
   toast.type = "button";
   toast.className = `legion-toast legion-toast--${kind}`;
-  toast.setAttribute("aria-label", `${message} (click to dismiss)`);
+  toast.setAttribute("aria-label", message);
 
   const msgEl = document.createElement("span");
   msgEl.className = "legion-toast__msg";

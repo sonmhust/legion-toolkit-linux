@@ -17,8 +17,10 @@ pub fn open_or_focus_main(app: &AppHandle) -> bool {
 
     match WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
         .title("LegionLinuxToolkit")
-        .inner_size(960.0, 640.0)
-        .min_inner_size(820.0, 560.0)
+        .inner_size(1060.0, 680.0)
+        .min_inner_size(940.0, 600.0)
+        .max_inner_size(1180.0, 760.0)
+        .maximizable(false)
         .build()
     {
         Ok(win) => {

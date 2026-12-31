@@ -123,29 +123,88 @@ export function noteCallout(text: string, warn = false): HTMLDivElement {
 /**
  * Renders a plain-language `(i)` tooltip badge for advanced/technical controls.
  */
+function positionTooltip(
+  trigger: HTMLElement,
+  pop: HTMLElement,
+  preferDown: boolean
+): void {
+  if (typeof window === "undefined") return;
+  const rect = trigger.getBoundingClientRect();
+  const popWidth = pop.offsetWidth || 264;
+  const popHeight = pop.offsetHeight || 68;
+  const margin = 10;
+
+  let top: number;
+  if (preferDown) {
+    top = rect.bottom + 8;
+    if (top + popHeight + margin > window.innerHeight) {
+      top = Math.max(margin, rect.top - popHeight - 8);
+    }
+  } else {
+    top = rect.top - popHeight - 8;
+    if (top < margin) {
+      top = Math.min(window.innerHeight - popHeight - margin, rect.bottom + 8);
+    }
+  }
+
+  let left = rect.left + rect.width / 2 - popWidth / 2;
+  left = Math.max(margin, Math.min(Math.max(margin, window.innerWidth - popWidth - margin), left));
+
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+}
+
 export function infoTip(
   text: string,
   pos: "default" | "down" | "down-right" | "right" = "default"
 ): HTMLSpanElement {
-  const posClass =
-    pos === "down"
-      ? " info-tip--down"
-      : pos === "down-right"
-        ? " info-tip--down info-tip--right"
-        : pos === "right"
-          ? " info-tip--right"
-          : "";
-  return el(
+  const preferDown = pos === "down" || pos === "down-right";
+  const icon = svgEl(
+    "svg",
+    {
+      class: "info-tip__icon",
+      width: 14,
+      height: 14,
+      viewBox: "0 0 16 16",
+      fill: "none",
+      "aria-hidden": "true",
+    },
+    svgEl("circle", {
+      cx: 8,
+      cy: 8,
+      r: 6.4,
+      stroke: "currentColor",
+      "stroke-width": 1.35,
+    }),
+    svgEl("path", {
+      d: "M8 7.3v3.5",
+      stroke: "currentColor",
+      "stroke-width": 1.4,
+      "stroke-linecap": "round",
+    }),
+    svgEl("circle", {
+      cx: 8,
+      cy: 4.9,
+      r: 0.85,
+      fill: "currentColor",
+    })
+  );
+  const pop = el("span", { class: "info-tip__pop", role: "tooltip" }, text);
+  const trigger = el(
     "span",
     {
-      class: `info-tip${posClass}`,
+      class: "info-tip",
       tabindex: "0",
       role: "button",
       "aria-label": text,
     },
-    "i",
-    el("span", { class: "info-tip__pop", role: "tooltip" }, text)
+    icon,
+    pop
   );
+  const updatePos = () => positionTooltip(trigger, pop, preferDown);
+  trigger.addEventListener("mouseenter", updatePos);
+  trigger.addEventListener("focus", updatePos);
+  return trigger;
 }
 
 /**
