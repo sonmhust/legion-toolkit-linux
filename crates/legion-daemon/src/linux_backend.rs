@@ -243,37 +243,29 @@ impl LinuxBackend {
 
     fn restore_ec_defaults_for_shutdown_inner(&self, system_stopping: bool) {
         let _ = self.clear_soft_limits();
-        let mut ec_was_dirty = false;
 
         if let Some(full) = self.fan_fullspeed_path() {
             if Self::read_bool_sysfs(&full).unwrap_or(false) {
                 let _ = Self::write_sysfs(&full, "0");
-                ec_was_dirty = true;
             }
         }
         if let Some(ref lp) = self.paths.legion_platform {
             let lock_path = lp.join("lockfancontroller");
             if lock_path.exists() && Self::read_bool_sysfs(&lock_path).unwrap_or(false) {
                 let _ = Self::write_sysfs(&lock_path, "0");
-                ec_was_dirty = true;
             }
         }
         if let Some(ref hwmon) = self.paths.legion_hwmon {
             let mini = hwmon.join("minifancurve");
             if mini.exists() && !Self::read_bool_sysfs(&mini).unwrap_or(true) {
                 let _ = Self::write_sysfs(&mini, "1");
-                ec_was_dirty = true;
             }
         }
-        let auto_points_size = self
+        let size_str = self
             .paths
             .legion_hwmon
             .as_ref()
-            .and_then(|h| read_u32(&h.join("auto_points_size")));
-        if auto_points_size.is_some_and(|n| n != 10) {
-            ec_was_dirty = true;
-        }
-        let size_str = auto_points_size
+            .and_then(|h| read_u32(&h.join("auto_points_size")))
             .map(|n| n.to_string())
             .unwrap_or_else(|| "n/a".to_string());
 
@@ -282,16 +274,15 @@ impl LinuxBackend {
         // Hardware measurements on IT8227E (J2CN61WW) show the EC takes ~1.0–1.35 s to
         // reload its full 10-point factory ROM fan table after a mode switch; sleeping
         // only 350 ms leaves EC RAM half-loaded across a warm reboot into Windows.
-        // Skip the toggle on clean live `systemctl restart` because BIOS WMI mode
-        // switches emit ACPI power notifications that wake the sleeping dGPU.
+        // Only run this toggle during real shutdown/reboot (`systemctl is-system-running`
+        // == `stopping`): live `systemctl restart` / `.deb` upgrades must skip it because
+        // BIOS WMI mode switches emit ACPI power notifications that wake the sleeping dGPU
+        // (even when saved_fan_curve has 8 points and auto_points_size != 10).
         if let Ok(cur_mode) = self.power_mode() {
-            if cur_mode == PowerMode::Custom {
-                ec_was_dirty = true;
-            }
-            if !system_stopping && !ec_was_dirty {
+            if !system_stopping {
                 if self.allow_external_commands {
                     eprintln!(
-                        "legion-daemon: skipped EC mode toggle on live service restart (mode={cur_mode:?}, auto_points_size={size_str})"
+                        "legion-daemon: skipped EC power-mode toggle on live service restart (mode={cur_mode:?}, auto_points_size={size_str})"
                     );
                 }
                 return;
@@ -3121,7 +3112,7 @@ mod tests {
         sysfs.write("/sys/bus/platform/devices/legion/fan_fullspeed", "0\n");
         sysfs.write("/sys/bus/platform/devices/legion/lockfancontroller", "0\n");
         sysfs.write("/sys/class/hwmon/hwmon7/minifancurve", "1\n");
-        sysfs.write("/sys/class/hwmon/hwmon7/auto_points_size", "10\n");
+        sysfs.write("/sys/class/hwmon/hwmon7/auto_points_size", "8\n");
         sysfs.write(
             "/sys/class/platform-profile/platform-profile-0/profile",
             "balanced\n",
@@ -3130,7 +3121,8 @@ mod tests {
         let backend = LinuxBackend::with_root(sysfs.root.clone()).unwrap();
         backend.restore_ec_defaults_for_shutdown_inner(false);
 
-        // Raw byte contents keep trailing newlines, proving no redundant writes occurred.
+        // Even with auto_points_size = 8 (custom saved curve), live service restarts must
+        // never toggle power_mode (raw trailing newline proves no overwrite occurred).
         assert_eq!(
             fs::read_to_string(sysfs.root.join("sys/bus/platform/devices/legion/fan_fullspeed"))
                 .unwrap(),
