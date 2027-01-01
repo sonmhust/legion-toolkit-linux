@@ -4,7 +4,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
+
+use crate::sysfs::{
+    current_timestamp_ms, has_legion_platform_marker, join_root, read_u32, read_u64,
+    sorted_entries as sorted_dir_entries,
+};
 
 use legion_core::backend::{BackendError, Capabilities, HardwareBackend};
 use legion_core::fan_curve::{FanCurve, FanCurvePoint, MAX_FAN_CURVE_POINTS};
@@ -1767,20 +1772,8 @@ impl HardwareBackend for LinuxBackend {
 // Discovery & Helper Functions
 // ============================================================================
 
-fn join_root(root: &Path, abs: &str) -> PathBuf {
-    root.join(abs.trim_start_matches('/'))
-}
-
 fn read_trimmed(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().to_string())
-}
-
-fn read_u32(path: &Path) -> Option<u32> {
-    read_trimmed(path)?.parse::<u32>().ok()
-}
-
-fn read_u64(path: &Path) -> Option<u64> {
-    read_trimmed(path)?.parse::<u64>().ok()
 }
 
 fn read_i64(path: &Path) -> Option<i64> {
@@ -1800,35 +1793,6 @@ fn round_1(v: f32) -> f32 {
 
 fn round_2(v: f32) -> f32 {
     (v * 100.0).round() / 100.0
-}
-
-fn current_timestamp_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn sorted_dir_entries(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-    paths.sort();
-    paths
-}
-
-fn has_legion_platform_marker(dir: &Path) -> bool {
-    [
-        "powermode",
-        "fancurve_speed_unit",
-        "battery_conservation",
-        "rapidcharge",
-        "overdrive",
-        "gsync",
-    ]
-    .iter()
-    .any(|attr| dir.join(attr).exists())
 }
 
 fn discover_paths(root: &Path) -> DiscoveredPaths {
@@ -2369,6 +2333,7 @@ fn detect_conflicting_services_live() -> Vec<ConflictingService> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     struct MockSysfsGuard {
         root: PathBuf,

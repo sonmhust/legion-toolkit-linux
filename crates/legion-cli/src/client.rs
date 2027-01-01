@@ -1,5 +1,6 @@
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Write};
+use std::process::ExitStatus;
 use std::time::Duration;
 
 use legion_core::{IpcRequest, IpcResponse};
@@ -47,6 +48,20 @@ impl fmt::Display for CliError {
 }
 
 impl std::error::Error for CliError {}
+
+pub fn exit_status_code(status: ExitStatus) -> u8 {
+    if let Some(code) = status.code() {
+        return code.clamp(0, 255) as u8;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            return (128 + sig).clamp(1, 255) as u8;
+        }
+    }
+    1
+}
 
 pub fn default_socket_target() -> &'static str {
     #[cfg(unix)]

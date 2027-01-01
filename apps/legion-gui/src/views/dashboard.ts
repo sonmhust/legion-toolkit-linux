@@ -55,7 +55,7 @@ export function buildHalfDialArcPath(ratio: number): string {
 
 export function buildSmoothCurvePaths(
   points: Array<{ x: number; y: number }>,
-  yTop: number,
+  _yTop: number,
   yBottom: number
 ): { lineD: string; areaD: string } {
   if (points.length === 0) return { lineD: "", areaD: "" };
@@ -86,7 +86,6 @@ export function buildSmoothCurvePaths(
 
   const last = points[points.length - 1];
   const areaD = `${lineD} L ${last.x.toFixed(1)} ${yBottom} L ${points[0].x.toFixed(1)} ${yBottom} Z`;
-  void yTop;
   return { lineD, areaD };
 }
 
@@ -335,11 +334,11 @@ export class DashboardView {
 
     // Battery & Charger KPI Card
     const tel = ds?.telemetry;
-    const hasHealth =
-      tel?.battery_health_percent !== null && tel?.battery_health_percent !== undefined;
-    const healthBadgeText = hasHealth
-      ? t("overview.batteryHealth", { pct: tel.battery_health_percent!.toFixed(1) })
-      : t("overview.batteryHealthUnknown");
+    const healthPct = tel?.battery_health_percent;
+    const healthBadgeText =
+      healthPct !== null && healthPct !== undefined
+        ? t("overview.batteryHealth", { pct: healthPct.toFixed(1) })
+        : t("overview.batteryHealthUnknown");
     const whStr =
       tel?.battery_energy_now_wh !== null && tel?.battery_energy_now_wh !== undefined
         ? `${tel.battery_energy_now_wh.toFixed(1)} Wh`

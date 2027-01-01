@@ -4,16 +4,7 @@ use std::process::Command;
 
 use legion_core::{PowerMode, PowerOptimizerConfig, PowerRoleTuning, PowerSource};
 
-fn join_root(root: &Path, abs: &str) -> PathBuf {
-    root.join(abs.trim_start_matches('/'))
-}
-
-fn read_trimmed(path: &Path) -> Option<String> {
-    fs::read_to_string(path)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
+use crate::sysfs::{join_root, read_trimmed, sorted_entries};
 
 fn write_sysfs(path: &Path, content: &str) -> bool {
     let target = content.trim();
@@ -39,15 +30,6 @@ fn parse_active_choice(raw: &str) -> Option<&str> {
     } else {
         None
     }
-}
-
-fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    entries
 }
 
 fn parse_cpu_list(spec: &str) -> Vec<u32> {

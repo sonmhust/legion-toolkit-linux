@@ -140,20 +140,39 @@ function setPopoverKvRow(rowId: string, valId: string, text: string | null): voi
   setElementText(val, text);
 }
 
-function renderTelemetryStrip(state: StoreState): void {
-  const ds = state.deviceState;
-  const tel = ds?.telemetry ?? null;
+function formatOptionalPower(tel: Telemetry): string {
+  const cpuW = tel.cpu_package_w !== null && Number.isFinite(tel.cpu_package_w) ? tel.cpu_package_w : 0;
+  const gpuW = tel.gpu_w !== null && Number.isFinite(tel.gpu_w) ? tel.gpu_w : 0;
+  if (tel.cpu_package_w === null && tel.gpu_w === null) return "--";
+  return String(Math.round(Math.max(0, cpuW + gpuW)));
+}
+
+function renderGpuKpi(gpuTempC: number | null): void {
   const gpuEl = document.querySelector<HTMLElement>('[data-kpi="gpu-temp"]');
   const gpuUnit = document.querySelector<HTMLElement>('[data-kpi-unit="gpu-temp"]');
+  if (gpuTempC !== null && Number.isFinite(gpuTempC)) {
+    setElementText(gpuEl, String(Math.round(gpuTempC)));
+    gpuEl?.classList.remove("tel-item__val--asleep");
+    gpuEl?.classList.add("tel-item__val--active");
+    gpuUnit?.classList.remove("hidden");
+    return;
+  }
+  setElementText(gpuEl, t("telemetry.gpuAsleep"));
+  gpuEl?.classList.remove("tel-item__val--active");
+  gpuEl?.classList.add("tel-item__val--asleep");
+  gpuUnit?.classList.add("hidden");
+}
 
+function renderTelemetryStrip(state: StoreState): void {
+  const tel = state.deviceState?.telemetry ?? null;
   if (!tel || !state.connected) {
-    setElementText(document.querySelector<HTMLElement>('[data-kpi="cpu-temp"]'), "--");
-    setElementText(gpuEl, "--");
+    const gpuEl = document.querySelector<HTMLElement>('[data-kpi="gpu-temp"]');
+    const gpuUnit = document.querySelector<HTMLElement>('[data-kpi-unit="gpu-temp"]');
+    for (const key of ["cpu-temp", "gpu-temp", "fan-rpm", "wall-power", "battery"]) {
+      setElementText(document.querySelector<HTMLElement>(`[data-kpi="${key}"]`), "--");
+    }
     gpuEl?.classList.remove("tel-item__val--asleep", "tel-item__val--active");
     gpuUnit?.classList.remove("hidden");
-    setElementText(document.querySelector<HTMLElement>('[data-kpi="fan-rpm"]'), "--");
-    setElementText(document.querySelector<HTMLElement>('[data-kpi="wall-power"]'), "--");
-    setElementText(document.querySelector<HTMLElement>('[data-kpi="battery"]'), "--");
     return;
   }
 
@@ -161,28 +180,14 @@ function renderTelemetryStrip(state: StoreState): void {
     document.querySelector<HTMLElement>('[data-kpi="cpu-temp"]'),
     String(Math.round(tel.cpu_temp_c))
   );
-
-  if (tel.gpu_temp_c !== null && Number.isFinite(tel.gpu_temp_c)) {
-    setElementText(gpuEl, String(Math.round(tel.gpu_temp_c)));
-    gpuEl?.classList.remove("tel-item__val--asleep");
-    gpuEl?.classList.add("tel-item__val--active");
-    gpuUnit?.classList.remove("hidden");
-  } else {
-    setElementText(gpuEl, t("telemetry.gpuAsleep"));
-    gpuEl?.classList.remove("tel-item__val--active");
-    gpuEl?.classList.add("tel-item__val--asleep");
-    gpuUnit?.classList.add("hidden");
-  }
-
-  const maxFan = Math.max(tel.fan1_rpm, tel.fan2_rpm);
-  setElementText(document.querySelector<HTMLElement>('[data-kpi="fan-rpm"]'), String(maxFan));
-
-  const cpuW = tel.cpu_package_w !== null && Number.isFinite(tel.cpu_package_w) ? tel.cpu_package_w : 0;
-  const gpuW = tel.gpu_w !== null && Number.isFinite(tel.gpu_w) ? tel.gpu_w : 0;
-  const hasPower = tel.cpu_package_w !== null || tel.gpu_w !== null;
+  renderGpuKpi(tel.gpu_temp_c);
+  setElementText(
+    document.querySelector<HTMLElement>('[data-kpi="fan-rpm"]'),
+    String(Math.max(tel.fan1_rpm, tel.fan2_rpm))
+  );
   setElementText(
     document.querySelector<HTMLElement>('[data-kpi="wall-power"]'),
-    hasPower ? String(Math.round(Math.max(0, cpuW + gpuW))) : "--"
+    formatOptionalPower(tel)
   );
   setElementText(
     document.querySelector<HTMLElement>('[data-kpi="battery"]'),
@@ -457,39 +462,43 @@ async function syncInitialData(): Promise<void> {
   }
 }
 
+function handleDaemonStatus(event: TauriEvent<GuiStatus>): void {
+  const status = event.payload;
+  if (!status.connected) {
+    store.setState({
+      connected: false,
+      backend: null,
+      capabilities: null,
+      deviceState: null,
+      telemetryHistory: [],
+    });
+    return;
+  }
+  store.setState({
+    connected: true,
+    backend: status.backend,
+    capabilities: status.capabilities,
+    refreshHz: status.refresh_hz,
+    display: status.display ?? store.getState().display,
+  });
+  void Promise.all([api.getState(), api.getConfig()]).then(([ds, cfg]) => {
+    store.setState({ config: cfg });
+    applyDeviceSnapshot(ds, status.display?.refresh_hz ?? ds.target_refresh_hz);
+  });
+}
+
+function handleTelemetryEvent(event: TauriEvent<Telemetry>): void {
+  const had = store.getState().deviceState !== null;
+  store.updateTelemetry(event.payload);
+  if (!had) {
+    void api.getState().then((ds) => applyDeviceSnapshot(ds, ds.target_refresh_hz));
+  }
+}
+
 async function setupListeners(): Promise<void> {
   await Promise.all([
-    listen<GuiStatus>("daemon_status", (event: TauriEvent<GuiStatus>) => {
-      const status = event.payload;
-      if (!status.connected) {
-        store.setState({
-          connected: false,
-          backend: null,
-          capabilities: null,
-          deviceState: null,
-          telemetryHistory: [],
-        });
-        return;
-      }
-      store.setState({
-        connected: true,
-        backend: status.backend,
-        capabilities: status.capabilities,
-        refreshHz: status.refresh_hz,
-        display: status.display ?? store.getState().display,
-      });
-      void Promise.all([api.getState(), api.getConfig()]).then(([ds, cfg]) => {
-        store.setState({ config: cfg });
-        applyDeviceSnapshot(ds, status.display?.refresh_hz ?? ds.target_refresh_hz);
-      });
-    }),
-    listen<Telemetry>("telemetry", (event: TauriEvent<Telemetry>) => {
-      const had = store.getState().deviceState !== null;
-      store.updateTelemetry(event.payload);
-      if (!had) {
-        void api.getState().then((ds) => applyDeviceSnapshot(ds, ds.target_refresh_hz));
-      }
-    }),
+    listen<GuiStatus>("daemon_status", handleDaemonStatus),
+    listen<Telemetry>("telemetry", handleTelemetryEvent),
     listen<DeviceState>("state_changed", (event: TauriEvent<DeviceState>) => {
       applyDeviceSnapshot(event.payload, event.payload.target_refresh_hz);
     }),
@@ -530,6 +539,38 @@ async function setupListeners(): Promise<void> {
   ]);
 }
 
+function handleDocumentClick(ev: MouseEvent): void {
+  if (!openHeaderPopover) return;
+  const wrap = document.querySelector<HTMLElement>(".kpi-actions");
+  if (wrap && ev.target instanceof Node && wrap.contains(ev.target)) return;
+  setHeaderPopover(null);
+}
+
+function handleDocumentKeydown(ev: KeyboardEvent): void {
+  if (ev.key !== "Escape") return;
+  if (store.getState().closeModalOpen) {
+    store.setState({ closeModalOpen: false });
+  }
+  if (openHeaderPopover) {
+    setHeaderPopover(null);
+  }
+}
+
+function handleWarningDismiss(ev: Event): void {
+  const btn = (ev.target as HTMLElement | null)?.closest<HTMLElement>("[data-dismiss-warn]");
+  if (btn?.dataset.dismissWarn) {
+    store.dismissWarning(Number(btn.dataset.dismissWarn));
+  }
+}
+
+function submitCloseChoice(choice: "Minimize" | "Quit"): void {
+  const remember = Boolean(
+    (document.getElementById("close-modal-remember") as HTMLInputElement | null)?.checked
+  );
+  store.setState({ closeModalOpen: false });
+  void api.confirmCloseAction(choice, remember);
+}
+
 function setupControls(): void {
   ensurePowerInfoBatteryRows();
 
@@ -551,50 +592,20 @@ function setupControls(): void {
     setHeaderPopover(openHeaderPopover === "power-info" ? null : "power-info");
   });
 
-  document.addEventListener("click", (ev) => {
-    if (!openHeaderPopover) return;
-    const wrap = document.querySelector<HTMLElement>(".kpi-actions");
-    if (wrap && ev.target instanceof Node && wrap.contains(ev.target)) return;
-    setHeaderPopover(null);
-  });
-
-  document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape") {
-      if (store.getState().closeModalOpen) {
-        store.setState({ closeModalOpen: false });
-      }
-      if (openHeaderPopover) {
-        setHeaderPopover(null);
-      }
-    }
-  });
-
-  const dismissHandler = (ev: Event) => {
-    const btn = (ev.target as HTMLElement | null)?.closest<HTMLElement>("[data-dismiss-warn]");
-    if (btn?.dataset.dismissWarn) {
-      store.dismissWarning(Number(btn.dataset.dismissWarn));
-    }
-  };
-  document.getElementById("warning-bar")?.addEventListener("click", dismissHandler);
-  document.getElementById("alerts-popover-body")?.addEventListener("click", dismissHandler);
+  document.addEventListener("click", handleDocumentClick);
+  document.addEventListener("keydown", handleDocumentKeydown);
+  document.getElementById("warning-bar")?.addEventListener("click", handleWarningDismiss);
+  document.getElementById("alerts-popover-body")?.addEventListener("click", handleWarningDismiss);
 
   document.getElementById("close-modal-cancel")?.addEventListener("click", () => {
     store.setState({ closeModalOpen: false });
   });
-  document.getElementById("close-modal-minimize")?.addEventListener("click", () => {
-    const remember = Boolean(
-      (document.getElementById("close-modal-remember") as HTMLInputElement | null)?.checked
-    );
-    store.setState({ closeModalOpen: false });
-    void api.confirmCloseAction("Minimize", remember);
-  });
-  document.getElementById("close-modal-quit")?.addEventListener("click", () => {
-    const remember = Boolean(
-      (document.getElementById("close-modal-remember") as HTMLInputElement | null)?.checked
-    );
-    store.setState({ closeModalOpen: false });
-    void api.confirmCloseAction("Quit", remember);
-  });
+  document
+    .getElementById("close-modal-minimize")
+    ?.addEventListener("click", () => submitCloseChoice("Minimize"));
+  document
+    .getElementById("close-modal-quit")
+    ?.addEventListener("click", () => submitCloseChoice("Quit"));
 }
 
 function renderAllViews(state: StoreState): void {

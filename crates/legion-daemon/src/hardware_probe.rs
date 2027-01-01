@@ -2,49 +2,18 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use legion_core::{
     BatteryHardwareInfo, BiosInterfaceReport, FeatureAvailability, HardwareProfile,
     PanelHardwareInfo, StorageDriveInfo,
 };
 
+use crate::sysfs::{
+    current_timestamp_ms, has_legion_platform_marker, join_root, read_trimmed, read_u32, read_u64,
+    sorted_entries,
+};
+
 const EDID_MAGIC: [u8; 8] = [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00];
-
-fn join_root(root: &Path, abs: &str) -> PathBuf {
-    root.join(abs.trim_start_matches('/'))
-}
-
-fn read_trimmed(path: &Path) -> Option<String> {
-    fs::read_to_string(path)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
-fn read_u64(path: &Path) -> Option<u64> {
-    read_trimmed(path)?.parse::<u64>().ok()
-}
-
-fn read_u32(path: &Path) -> Option<u32> {
-    read_trimmed(path)?.parse::<u32>().ok()
-}
-
-fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    entries
-}
-
-fn current_timestamp_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
 
 fn parse_cpu_list_count(spec: &str) -> u32 {
     let mut count: u32 = 0;
@@ -599,19 +568,6 @@ fn probe_drm_and_backlight(root: &Path) -> (Option<PanelHardwareInfo>, Vec<Strin
     (internal_panel, thunderbolt_outputs, backlight_driver)
 }
 
-fn has_legion_platform_marker(dir: &Path) -> bool {
-    [
-        "powermode",
-        "fancurve_speed_unit",
-        "battery_conservation",
-        "rapidcharge",
-        "overdrive",
-        "gsync",
-    ]
-    .iter()
-    .any(|attr| dir.join(attr).exists())
-}
-
 fn discover_legion_platform(root: &Path) -> Option<PathBuf> {
     let primary = join_root(root, "/sys/bus/platform/devices/legion");
     if primary.is_dir() {
@@ -1112,6 +1068,7 @@ pub fn load_or_probe_hardware_profile(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_root(name: &str) -> PathBuf {
         let nanos = SystemTime::now()

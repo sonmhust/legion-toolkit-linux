@@ -207,29 +207,12 @@ function cloneTrigger(trigger: AutomationTrigger): AutomationTrigger {
 }
 
 function cloneAction(action: AutomationAction): AutomationAction {
-  if (
-    action === "DeactivateGpu" ||
-    action === "TurnOffDisplay" ||
-    action === "ApplyPowerOptimizer"
-  ) {
-    return action;
-  }
-  if ("PowerMode" in action) return { PowerMode: { ...action.PowerMode } };
-  if ("ApplyPreset" in action) return { ApplyPreset: { ...action.ApplyPreset } };
-  if ("SetToggle" in action) return { SetToggle: { ...action.SetToggle } };
-  if ("DisplayBrightness" in action) return { DisplayBrightness: { ...action.DisplayBrightness } };
-  if ("DisplayResolution" in action) return { DisplayResolution: { ...action.DisplayResolution } };
-  if ("DisplayScale" in action) return { DisplayScale: { ...action.DisplayScale } };
-  if ("DisplayRefreshRate" in action) return { DisplayRefreshRate: { ...action.DisplayRefreshRate } };
-  if ("GpuMode" in action) return { GpuMode: { ...action.GpuMode } };
-  if ("SetRuntimeGpuMode" in action) return { SetRuntimeGpuMode: { ...action.SetRuntimeGpuMode } };
-  if ("KeyboardLight" in action) return { KeyboardLight: { ...action.KeyboardLight } };
-  if ("Delay" in action) return { Delay: { ...action.Delay } };
-  if ("Notify" in action) return { Notify: { ...action.Notify } };
+  if (typeof action === "string") return action;
   if ("RunCommand" in action) {
     return { RunCommand: { command: action.RunCommand.command, args: [...action.RunCommand.args] } };
   }
-  return { AudioMute: { ...action.AudioMute } };
+  const [key, payload] = Object.entries(action)[0] as [string, Record<string, unknown>];
+  return { [key]: { ...payload } } as AutomationAction;
 }
 
 /**
@@ -307,6 +290,10 @@ function toggleFeatureKey(toggle: Toggle): string {
       return "usb_always_on";
     case "MiniFanCurve":
       return "mini_fan_curve";
+    default: {
+      const _exhaustive: never = toggle;
+      return String(_exhaustive);
+    }
   }
 }
 

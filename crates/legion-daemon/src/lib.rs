@@ -15,3 +15,4 @@ pub mod linux_events;
 pub mod mock_backend;
 pub mod power_optimizer;
 pub mod runtime;
+pub(crate) mod sysfs;

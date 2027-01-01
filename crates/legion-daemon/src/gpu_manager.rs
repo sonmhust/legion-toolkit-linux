@@ -3,10 +3,11 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use legion_core::{AcquireGpuLeaseResult, GpuAppProfile, GpuLeaseInfo, RuntimeGpuMode};
 use serde::Deserialize;
+
+use crate::sysfs::{current_timestamp_ms, join_root, read_trimmed, sorted_entries};
 
 pub const GPU_LOCK_ON_BOOT_SENTINEL: &str = "/etc/legion-linux-toolkit/gpu-lock-on-boot";
 
@@ -24,33 +25,6 @@ fn read_configured_runtime_gpu_mode(config_path: &Path) -> RuntimeGpuMode {
         .ok()
         .and_then(|c| c.runtime_gpu_mode)
         .unwrap_or(RuntimeGpuMode::IntegratedOnly)
-}
-
-fn join_root(root: &Path, abs: &str) -> PathBuf {
-    root.join(abs.trim_start_matches('/'))
-}
-
-fn read_trimmed(path: &Path) -> Option<String> {
-    fs::read_to_string(path)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
-fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    entries
-}
-
-fn current_timestamp_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 #[cfg(unix)]
@@ -505,6 +479,7 @@ impl GpuManager {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_root(name: &str) -> PathBuf {
         let nanos = SystemTime::now()

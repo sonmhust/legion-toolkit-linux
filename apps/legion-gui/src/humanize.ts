@@ -671,40 +671,46 @@ function cleanFallbackMessage(raw: string): string {
   return cleaned.length > 0 ? cleaned : "An update could not be applied cleanly.";
 }
 
+function isLowWattageMention(lower: string): boolean {
+  return (
+    lower.includes("low-wattage") ||
+    lower.includes("low wattage") ||
+    lower.includes("aclowwattage") ||
+    lower.includes("smaller charger")
+  );
+}
+
+const WARNING_TEXT_RULES: ReadonlyArray<{ test: (lower: string) => boolean; message: string }> = [
+  {
+    test: (l) =>
+      l.includes("j2cn") ||
+      l.includes("hardware-blocked on battery") ||
+      (l.includes("custom") && l.includes("battery")),
+    message: "Custom tuning stays locked on battery to protect your laptop's firmware.",
+  },
+  {
+    test: (l) => l.includes("performance") && l.includes("battery"),
+    message: "Performance mode stays locked on battery to protect battery life.",
+  },
+  {
+    test: (l) => l.includes("exceeds 170w") || l.includes("170w adapter budget"),
+    message: "These limits may draw more than your 170W charger can supply.",
+  },
+  {
+    test: (l) => l.includes("custom") && isLowWattageMention(l),
+    message: "Custom tuning is not enabled for low-wattage chargers right now.",
+  },
+  {
+    test: (l) => l.includes("performance") && isLowWattageMention(l),
+    message:
+      "Performance mode is running on a 170W or smaller charger, so battery drain may occur under heavy load.",
+  },
+];
+
 export function humanWarningMessage(rawMessage: string): string {
   const lower = rawMessage.toLowerCase();
-  if (
-    lower.includes("j2cn") ||
-    lower.includes("hardware-blocked on battery") ||
-    (lower.includes("custom") && lower.includes("battery"))
-  ) {
-    return "Custom tuning stays locked on battery to protect your laptop's firmware.";
-  }
-  if (lower.includes("performance") && lower.includes("battery")) {
-    return "Performance mode stays locked on battery to protect battery life.";
-  }
-  if (lower.includes("exceeds 170w") || lower.includes("170w adapter budget")) {
-    return "These limits may draw more than your 170W charger can supply.";
-  }
-  if (
-    lower.includes("custom") &&
-    (lower.includes("low-wattage") ||
-      lower.includes("low wattage") ||
-      lower.includes("aclowwattage") ||
-      lower.includes("smaller charger"))
-  ) {
-    return "Custom tuning is not enabled for low-wattage chargers right now.";
-  }
-  if (
-    lower.includes("performance") &&
-    (lower.includes("low-wattage") ||
-      lower.includes("low wattage") ||
-      lower.includes("aclowwattage") ||
-      lower.includes("smaller charger"))
-  ) {
-    return "Performance mode is running on a 170W or smaller charger, so battery drain may occur under heavy load.";
-  }
-  return cleanFallbackMessage(rawMessage);
+  const matched = WARNING_TEXT_RULES.find((rule) => rule.test(lower));
+  return matched ? matched.message : cleanFallbackMessage(rawMessage);
 }
 
 const WARNING_CATALOG: Record<string, { title: string; body: string }> = {

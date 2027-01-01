@@ -5,12 +5,12 @@ import { createApi, type DaemonInvoker } from "../api.ts";
 describe("api", () => {
   it("forwards method names and parameters through daemon_call", async () => {
     const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
-    const mockInvoke: DaemonInvoker = async <T>(
+    const mockInvoke: DaemonInvoker = <T>(
       cmd: string,
       args?: Record<string, unknown>
     ): Promise<T> => {
       calls.push({ cmd, args });
-      return { ok: true } as T;
+      return Promise.resolve({ ok: true } as T);
     };
 
     const client = createApi(mockInvoke);
@@ -92,12 +92,12 @@ describe("api", () => {
 
   it("invokes Tauri host desktop app commands directly", async () => {
     const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
-    const mockInvoke: DaemonInvoker = async <T>(
+    const mockInvoke: DaemonInvoker = <T>(
       cmd: string,
       args?: Record<string, unknown>
     ): Promise<T> => {
       calls.push({ cmd, args });
-      return [] as T;
+      return Promise.resolve([] as T);
     };
 
     const client = createApi(mockInvoke);
@@ -126,9 +126,7 @@ describe("api", () => {
   });
 
   it("propagates rejection errors from the underlying invoker", async () => {
-    const failingInvoke: DaemonInvoker = async () => {
-      throw new Error("IPC disconnected");
-    };
+    const failingInvoke: DaemonInvoker = () => Promise.reject(new Error("IPC disconnected"));
     const client = createApi(failingInvoke);
     await assert.rejects(() => client.getState(), /IPC disconnected/);
   });

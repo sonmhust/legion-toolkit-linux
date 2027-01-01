@@ -315,6 +315,28 @@ export class TuningView {
     }
   }
 
+  private async toggleFanFlag(toggle: "FanFullSpeed" | "MiniFanCurve", next: boolean): Promise<void> {
+    try {
+      const outcome = await api.setToggle(toggle, next);
+      applyCommandOutcome(outcome);
+    } catch {
+      showToast(t("errors.generic"), "error");
+    }
+  }
+
+  private async toggleBuildBoost(nextActive: boolean, boostPct: number): Promise<void> {
+    try {
+      const res = await api.setBuildBoost(nextActive, 900);
+      store.updateBuildBoost(res.active, res.expires_at_ms);
+      showToast(
+        res.active ? t("overview.toastBoostOn", { pct: boostPct }) : t("overview.toastBoostOff"),
+        "success"
+      );
+    } catch {
+      showToast(t("errors.generic"), "error");
+    }
+  }
+
   private async applyPowerOptimizerSettings(): Promise<boolean> {
     const cfgBase = store.getState().config;
     if (!this.optimizerDraft || !cfgBase) return false;
@@ -714,11 +736,7 @@ export class TuningView {
               type: "button",
               class: `btn btn-sm${fanFull ? " btn--primary" : ""}`,
               disabled: disabled || (caps ? !caps.fan_full_speed : false),
-              onclick: () =>
-                void api
-                  .setToggle("FanFullSpeed", !fanFull)
-                  .then(applyCommandOutcome)
-                  .catch(() => showToast(t("errors.generic"), "error")),
+              onclick: () => void this.toggleFanFlag("FanFullSpeed", !fanFull),
             },
             t("tuning.fanFullSpeed")
           ),
@@ -729,11 +747,7 @@ export class TuningView {
               class: `btn btn-sm${miniCurve ? " btn--primary" : ""}`,
               disabled: disabled || (caps ? !caps.mini_fan_curve : false),
               title: t("tuning.miniCurveInfo"),
-              onclick: () =>
-                void api
-                  .setToggle("MiniFanCurve", !miniCurve)
-                  .then(applyCommandOutcome)
-                  .catch(() => showToast(t("errors.generic"), "error")),
+              onclick: () => void this.toggleFanFlag("MiniFanCurve", !miniCurve),
             },
             t("tuning.miniCurve")
           ),
@@ -1093,19 +1107,7 @@ export class TuningView {
                 type: "button",
                 class: `btn btn-sm${boostActive ? " btn--primary" : ""}`,
                 disabled,
-                onclick: () =>
-                  void api
-                    .setBuildBoost(!boostActive, 900)
-                    .then((res) => {
-                      store.updateBuildBoost(res.active, res.expires_at_ms);
-                      showToast(
-                        res.active
-                          ? t("overview.toastBoostOn", { pct: boostPct })
-                          : t("overview.toastBoostOff"),
-                        "success"
-                      );
-                    })
-                    .catch(() => showToast(t("errors.generic"), "error")),
+                onclick: () => void this.toggleBuildBoost(!boostActive, boostPct),
               },
               boostActive ? t("overview.boostOn", { pct: boostPct }) : t("overview.boostOff")
             ),

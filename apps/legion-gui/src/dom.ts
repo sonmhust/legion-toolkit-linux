@@ -12,6 +12,25 @@ export type DomAttrValue =
   | ((ev: never) => void);
 export type DomAttrs = Record<string, DomAttrValue>;
 
+function applyBooleanAttr(elem: Element, key: string): void {
+  if (key === "checked" && "checked" in elem) {
+    const inp = elem as HTMLInputElement;
+    inp.defaultChecked = true;
+    inp.checked = true;
+  } else if (key === "selected" && "selected" in elem) {
+    const opt = elem as HTMLOptionElement;
+    opt.defaultSelected = true;
+    opt.selected = true;
+  } else if (key === "open" && "open" in elem) {
+    (elem as HTMLDetailsElement).open = true;
+  } else if (key === "disabled" && "disabled" in elem) {
+    (elem as HTMLButtonElement).disabled = true;
+  } else if (key === "hidden" && "hidden" in elem) {
+    (elem as HTMLElement).hidden = true;
+  }
+  elem.setAttribute(key, "");
+}
+
 function applySingleAttr(elem: Element, key: string, val: DomAttrValue): void {
   if (val === null || val === undefined || val === false) return;
 
@@ -23,36 +42,7 @@ function applySingleAttr(elem: Element, key: string, val: DomAttrValue): void {
   }
 
   if (val === true) {
-    if (key === "checked" && "checked" in elem) {
-      const inp = elem as HTMLInputElement;
-      inp.defaultChecked = true;
-      inp.checked = true;
-      elem.setAttribute("checked", "");
-      return;
-    }
-    if (key === "selected" && "selected" in elem) {
-      const opt = elem as HTMLOptionElement;
-      opt.defaultSelected = true;
-      opt.selected = true;
-      elem.setAttribute("selected", "");
-      return;
-    }
-    if (key === "open" && "open" in elem) {
-      (elem as HTMLDetailsElement).open = true;
-      elem.setAttribute("open", "");
-      return;
-    }
-    if (key === "disabled" && "disabled" in elem) {
-      (elem as HTMLButtonElement).disabled = true;
-      elem.setAttribute("disabled", "");
-      return;
-    }
-    if (key === "hidden" && "hidden" in elem) {
-      (elem as HTMLElement).hidden = true;
-      elem.setAttribute("hidden", "");
-      return;
-    }
-    elem.setAttribute(key, "");
+    applyBooleanAttr(elem, key);
     return;
   }
 

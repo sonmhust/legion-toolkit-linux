@@ -154,8 +154,12 @@ export class HardwareView {
 
     // Battery & USB Power Card
     const batteryCard = el("div", { class: "card" });
-    const batteryIconFor = (toggle: Toggle): RowIconName =>
-      toggle === "Conservation" ? "batteryShield" : toggle === "RapidCharge" ? "bolt" : "usb";
+    const BATTERY_ICON: Partial<Record<Toggle, RowIconName>> = {
+      Conservation: "batteryShield",
+      RapidCharge: "bolt",
+      UsbAlwaysOn: "usb",
+    };
+    const batteryIconFor = (toggle: Toggle): RowIconName => BATTERY_ICON[toggle] ?? "usb";
     for (const toggle of ["Conservation", "RapidCharge", "UsbAlwaysOn"] as Toggle[]) {
       const active = toggleValue(state, toggle);
       const supported = isToggleSupported(toggle, caps);

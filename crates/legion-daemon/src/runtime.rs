@@ -2,7 +2,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
+
+use crate::sysfs::current_timestamp_ms;
 
 use serde::Deserialize;
 use tokio::sync::{broadcast, watch, Mutex, Notify};
@@ -243,11 +245,12 @@ where
         .map_err(|err| BackendError::Io(format!("blocking hardware task failed: {err}")))?
 }
 
-fn current_timestamp_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+struct RuntimePaths {
+    sysfs_root: PathBuf,
+    gpu_mode_file: PathBuf,
+    hardware_profile_path: PathBuf,
+    fan_curve_reapply_delay: Duration,
+    allow_external_commands: bool,
 }
 
 struct ActionBatchOutcome {
@@ -1163,11 +1166,13 @@ impl DaemonRuntime {
             Some(mock_backend),
             "mock",
             config_store,
-            DEFAULT_FAN_CURVE_REAPPLY_DELAY,
-            mock_root,
-            gpu_mode_file,
-            hardware_profile_path,
-            false,
+            RuntimePaths {
+                sysfs_root: mock_root,
+                gpu_mode_file,
+                hardware_profile_path,
+                fan_curve_reapply_delay: DEFAULT_FAN_CURVE_REAPPLY_DELAY,
+                allow_external_commands: false,
+            },
         )
         .await
     }
@@ -1183,11 +1188,13 @@ impl DaemonRuntime {
             None,
             "linux",
             config_store,
-            DEFAULT_FAN_CURVE_REAPPLY_DELAY,
-            PathBuf::from("/"),
-            PathBuf::from(DEFAULT_GPU_MODE_FILE),
-            PathBuf::from(DEFAULT_HARDWARE_PROFILE_PATH),
-            true,
+            RuntimePaths {
+                sysfs_root: PathBuf::from("/"),
+                gpu_mode_file: PathBuf::from(DEFAULT_GPU_MODE_FILE),
+                hardware_profile_path: PathBuf::from(DEFAULT_HARDWARE_PROFILE_PATH),
+                fan_curve_reapply_delay: DEFAULT_FAN_CURVE_REAPPLY_DELAY,
+                allow_external_commands: true,
+            },
         )
         .await
     }
@@ -1207,27 +1214,31 @@ impl DaemonRuntime {
             None,
             "linux",
             config_store,
-            DEFAULT_FAN_CURVE_REAPPLY_DELAY,
-            sysfs_root,
-            gpu_mode_file,
-            hardware_profile_path,
-            allow_external_commands,
+            RuntimePaths {
+                sysfs_root,
+                gpu_mode_file,
+                hardware_profile_path,
+                fan_curve_reapply_delay: DEFAULT_FAN_CURVE_REAPPLY_DELAY,
+                allow_external_commands,
+            },
         )
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn new_with_parts(
         backend: Arc<dyn HardwareBackend>,
         #[cfg(any(feature = "mock", target_os = "windows"))] mock_backend: Option<Arc<MockBackend>>,
         backend_name: &'static str,
         config_store: ConfigStore,
-        fan_curve_reapply_delay: Duration,
-        sysfs_root: PathBuf,
-        gpu_mode_file: PathBuf,
-        hardware_profile_path: PathBuf,
-        allow_external_commands: bool,
+        paths: RuntimePaths,
     ) -> Result<Self, RpcError> {
+        let RuntimePaths {
+            sysfs_root,
+            gpu_mode_file,
+            hardware_profile_path,
+            fan_curve_reapply_delay,
+            allow_external_commands,
+        } = paths;
         let config = config_store.load_or_init()?;
         let mut gpu_manager = GpuManager::new(
             sysfs_root.clone(),
@@ -2783,6 +2794,7 @@ fn to_json<T: serde::Serialize>(value: T) -> Result<serde_json::Value, RpcError>
 #[cfg(all(test, not(target_os = "windows")))]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
     use crate::linux_backend::LinuxBackend;
 
     #[tokio::test]
@@ -3058,11 +3070,13 @@ mod tests {
             None,
             "linux",
             ConfigStore::new(config_path.clone()),
-            Duration::from_millis(60),
-            test_root.clone(),
-            test_root.join("gpu-mode"),
-            test_root.join("hardware-profile.json"),
-            false,
+            RuntimePaths {
+                sysfs_root: test_root.clone(),
+                gpu_mode_file: test_root.join("gpu-mode"),
+                hardware_profile_path: test_root.join("hardware-profile.json"),
+                fan_curve_reapply_delay: Duration::from_millis(60),
+                allow_external_commands: false,
+            },
         )
         .await
         .unwrap();

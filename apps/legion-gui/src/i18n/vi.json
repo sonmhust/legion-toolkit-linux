@@ -20,10 +20,6 @@
     "fans": "Quạt",
     "power": "Công suất",
     "battery": "Pin",
-    "gpuBadgeOff": "GPU rời đang nghỉ · 0 W",
-    "gpuBadgeHybrid": "GPU rời tự động · 0 W",
-    "gpuBadgeReady": "GPU rời sẵn sàng · 0 W",
-    "gpuBadgeActive": "GPU rời đang bật",
     "gpuSidebarOff": "Đang nghỉ",
     "gpuSidebarActive": "Đang chạy",
     "powerSource": "Nguồn điện",
@@ -167,7 +163,6 @@
   "hardware": {
     "title": "Pin, Màn hình & Ngoại vi",
     "subtitle": "Quản lý bảo vệ pin, màn hình chính và các phím khóa phần cứng.",
-    "batteryCardTitle": "Pin & Cổng sạc",
     "displayTitle": "Màn hình chính",
     "displaySub": "Hỗ trợ xuất màn hình ngoài qua USB-C / Thunderbolt 4.",
     "brightness": "Độ sáng màn hình",
@@ -176,7 +171,6 @@
     "refreshRate": "Tần số quét",
     "overdrive": "Panel Overdrive",
     "overdriveInfo": "Tăng tốc độ phản hồi điểm ảnh để giảm bóng mờ khi chuyển động nhanh.",
-    "kbdTitle": "Đèn bàn phím & Khóa phím",
     "kbdLight": "Đèn nền bàn phím",
     "kbdLightDesc": "Chỉnh độ sáng đèn nền bàn phím tích hợp.",
     "locksTitle": "Phím khóa nhanh",
@@ -413,7 +407,6 @@
     "softLimits": "Chưa áp dụng được giới hạn điện. Hãy kiểm tra chế độ nguồn hiện tại.",
     "fanCurve": "Chưa lưu được biểu đồ quạt. Hãy đảm bảo các mốc nhiệt và tốc độ tăng dần.",
     "generic": "Thao tác chưa hoàn tất. Hãy thử lại hoặc kiểm tra dịch vụ nền.",
-    "viewDetails": "Xem chi tiết",
     "dismiss": "Đóng"
   },
   "status": {

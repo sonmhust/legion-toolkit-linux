@@ -3,14 +3,14 @@
 mod client;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, ExitStatus};
+use std::process::{Command, ExitCode};
 
 use legion_core::{
     AcquireGpuLeaseParams, AcquireGpuLeaseResult, ReleaseGpuLeaseParams, RuntimeGpuMode,
     DEFAULT_GPU_MODE_FILE, IPC_METHOD_ACQUIRE_GPU_LEASE, IPC_METHOD_RELEASE_GPU_LEASE,
 };
 
-use crate::client::{resolve_socket_target, IpcClient, RpcCaller};
+use crate::client::{exit_status_code, resolve_socket_target, IpcClient, RpcCaller};
 
 pub const ENV_GPU_MODE_FILE: &str = "LEGION_GPU_MODE_FILE";
 pub const VULKAN_ICD_DIR: &str = "/usr/share/vulkan/icd.d";
@@ -251,20 +251,6 @@ pub fn apply_env_plan(cmd: &mut Command, plan: &EnvPlan) {
     for (key, value) in &plan.set {
         cmd.env(key, value);
     }
-}
-
-fn exit_status_code(status: ExitStatus) -> u8 {
-    if let Some(code) = status.code() {
-        return code.clamp(0, 255) as u8;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(sig) = status.signal() {
-            return (128 + sig).clamp(1, 255) as u8;
-        }
-    }
-    1
 }
 
 struct LeaseGuard<C: RpcCaller> {

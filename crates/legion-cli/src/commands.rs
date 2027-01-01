@@ -1,6 +1,6 @@
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command as ProcessCommand, ExitCode, ExitStatus};
+use std::process::{Command as ProcessCommand, ExitCode};
 
 use legion_core::{
     AppConfig, AutomationRunOutcome, BuildBoostResult, CommandOutcome, DeactivateDgpuResult,
@@ -20,7 +20,7 @@ use crate::cli::{
     PowerModeAction, PowerOptimizerAction, PresetAction, QuickActionCommand, RuleCommand,
     ToggleAction, ToggleValue,
 };
-use crate::client::{CliError, RpcCaller};
+use crate::client::{exit_status_code, CliError, RpcCaller};
 use crate::format::{
     dgpu_state_label, format_diagnostics, format_gpu_apps, format_gpu_status,
     format_hardware_profile, format_policy_warning, format_power_optimizer_status, format_presets,
@@ -521,20 +521,6 @@ fn execute_power_optimizer<C: RpcCaller>(
             Ok(())
         }
     }
-}
-
-fn exit_status_code(status: ExitStatus) -> u8 {
-    if let Some(code) = status.code() {
-        return code.clamp(0, 255) as u8;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(sig) = status.signal() {
-            return (128 + sig).clamp(1, 255) as u8;
-        }
-    }
-    1
 }
 
 fn build_boost_command(command: &[String]) -> ProcessCommand {

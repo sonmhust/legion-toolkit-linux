@@ -1,5 +1,6 @@
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::sysfs::current_timestamp_ms;
 
 use legion_core::backend::{BackendError, Capabilities, HardwareBackend};
 use legion_core::fan_curve::FanCurve;
@@ -261,13 +262,6 @@ impl Default for MockBackend {
     fn default() -> Self {
         Self::new()
     }
-}
-
-fn current_timestamp_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 impl HardwareBackend for MockBackend {

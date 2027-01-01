@@ -6,10 +6,15 @@ import { rowIconBadge } from "../icons.ts";
 import { store, type StoreState } from "../store.ts";
 import { showToast } from "../toast.ts";
 
+const THEME_ATTR: Record<UiTheme, string> = {
+  Light: "light",
+  System: "system",
+  Dark: "dark",
+};
+
 export function applyThemeToDocument(theme: UiTheme): void {
   if (typeof document === "undefined" || !document.documentElement) return;
-  const val = theme === "Light" ? "light" : theme === "System" ? "system" : "dark";
-  document.documentElement.setAttribute("data-theme", val);
+  document.documentElement.setAttribute("data-theme", THEME_ATTR[theme] ?? "dark");
 }
 
 export class SettingsView {
@@ -71,6 +76,16 @@ export class SettingsView {
       } catch {
         // Ignore if desktop file cannot be rewritten outside user session.
       }
+    }
+  }
+
+  private async handleReprobeHardware(): Promise<void> {
+    try {
+      const res = await api.reprobeHardware();
+      store.updateHardwareProfile(res.profile);
+      showToast(t("settings.toastReprobed"), "success");
+    } catch {
+      showToast(t("errors.generic"), "error");
     }
   }
 
@@ -427,14 +442,7 @@ export class SettingsView {
               type: "button",
               class: "btn btn-sm",
               disabled,
-              onclick: () =>
-                void api
-                  .reprobeHardware()
-                  .then((res) => {
-                    store.updateHardwareProfile(res.profile);
-                    showToast(t("settings.toastReprobed"), "success");
-                  })
-                  .catch(() => showToast(t("errors.generic"), "error")),
+              onclick: () => void this.handleReprobeHardware(),
             },
             t("settings.reprobe")
           ),

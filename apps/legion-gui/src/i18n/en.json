@@ -20,10 +20,6 @@
     "fans": "Fans",
     "power": "Power",
     "battery": "Battery",
-    "gpuBadgeOff": "Discrete GPU sleeping · 0 W",
-    "gpuBadgeHybrid": "Discrete GPU on demand · 0 W",
-    "gpuBadgeReady": "Discrete GPU ready · 0 W",
-    "gpuBadgeActive": "Discrete GPU active",
     "gpuSidebarOff": "Sleeping",
     "gpuSidebarActive": "Active",
     "powerSource": "Power Source",
@@ -167,7 +163,6 @@
   "hardware": {
     "title": "Battery, Display & Peripherals",
     "subtitle": "Configure battery care, built-in display settings, and hardware locks.",
-    "batteryCardTitle": "Battery & USB Power",
     "displayTitle": "Built-in Display",
     "displaySub": "External monitors over USB-C / Thunderbolt 4 are supported.",
     "brightness": "Screen Brightness",
@@ -176,7 +171,6 @@
     "refreshRate": "Refresh Rate",
     "overdrive": "Panel Overdrive",
     "overdriveInfo": "Speeds up pixel transitions to cut motion blur.",
-    "kbdTitle": "Keyboard Light & Locks",
     "kbdLight": "Keyboard Backlight",
     "kbdLightDesc": "Adjust the built-in keyboard backlight brightness.",
     "locksTitle": "Hardware Locks",
@@ -413,7 +407,6 @@
     "softLimits": "Could not apply power limits for this mode.",
     "fanCurve": "Could not save fan curve. Make sure temps and fan speeds stay ascending.",
     "generic": "Action did not finish. Try again or check the background service.",
-    "viewDetails": "Details",
     "dismiss": "Dismiss"
   },
   "status": {
