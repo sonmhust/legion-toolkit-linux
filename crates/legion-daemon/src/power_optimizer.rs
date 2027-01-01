@@ -16,7 +16,29 @@ fn read_trimmed(path: &Path) -> Option<String> {
 }
 
 fn write_sysfs(path: &Path, content: &str) -> bool {
+    let target = content.trim();
+    if read_trimmed(path).as_deref() == Some(target) {
+        return true;
+    }
     fs::write(path, content).is_ok()
+}
+
+fn parse_active_choice(raw: &str) -> Option<&str> {
+    let mut tokens = raw.split_whitespace();
+    let first = tokens.next()?;
+    let second = tokens.next();
+    for tok in std::iter::once(first).chain(second).chain(tokens) {
+        if let Some(inner) = tok.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            if !inner.is_empty() {
+                return Some(inner);
+            }
+        }
+    }
+    if second.is_none() {
+        Some(first)
+    } else {
+        None
+    }
 }
 
 fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
@@ -313,7 +335,11 @@ impl PowerOptimizerController {
             } else {
                 "default"
             };
-            write_sysfs(&aspm_path, chosen);
+            let already_active = read_trimmed(&aspm_path)
+                .is_some_and(|raw| parse_active_choice(&raw) == Some(chosen));
+            if !already_active {
+                let _ = fs::write(&aspm_path, chosen);
+            }
         }
 
         // 8. NMI watchdog
@@ -736,6 +762,88 @@ mod tests {
         ctrl.restore_ac_defaults();
         assert_eq!(read_file(&root, "/proc/sys/kernel/nmi_watchdog"), "1");
         assert_eq!(read_file(&root, "/sys/devices/system/cpu/intel_pstate/max_perf_pct"), "100");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn skips_redundant_sysfs_writes_when_values_already_match() {
+        let root = temp_root("skip_redundant");
+        seed_sysfs(&root);
+        // Set attributes to the exact AC default values with trailing newlines / bracketed choice.
+        write_file(&root, "/sys/module/snd_hda_intel/parameters/power_save", "1\n");
+        write_file(
+            &root,
+            "/sys/module/snd_hda_intel/parameters/power_save_controller",
+            "Y\n",
+        );
+        let aspm_raw = "[default] performance powersave powersupersave\n";
+        write_file(&root, "/sys/module/pcie_aspm/parameters/policy", aspm_raw);
+        write_file(
+            &root,
+            "/sys/devices/pci0000:00/0000:00:01.0/0000:01:00.0/power/control",
+            "auto\n",
+        );
+        write_file(
+            &root,
+            "/sys/devices/pci0000:00/0000:00:01.0/0000:01:00.1/power/control",
+            "auto\n",
+        );
+        write_file(
+            &root,
+            "/sys/devices/pci0000:00/0000:00:01.0/power/control",
+            "auto\n",
+        );
+
+        let cfg = PowerOptimizerConfig::default();
+        let mut ctrl = PowerOptimizerController::new(root.clone(), false);
+        ctrl.apply(&cfg, PowerSource::AcFull, PowerMode::Balanced, false, true);
+        ctrl.restore_ac_defaults();
+
+        // Raw byte contents (including trailing newline and full bracketed choice) stay untouched,
+        // proving fs::write was never called on already-matching kernel attributes.
+        assert_eq!(
+            fs::read_to_string(join_root(&root, "/sys/module/snd_hda_intel/parameters/power_save"))
+                .unwrap(),
+            "1\n"
+        );
+        assert_eq!(
+            fs::read_to_string(join_root(
+                &root,
+                "/sys/module/snd_hda_intel/parameters/power_save_controller"
+            ))
+            .unwrap(),
+            "Y\n"
+        );
+        assert_eq!(
+            fs::read_to_string(join_root(&root, "/sys/module/pcie_aspm/parameters/policy"))
+                .unwrap(),
+            aspm_raw
+        );
+        assert_eq!(
+            fs::read_to_string(join_root(
+                &root,
+                "/sys/bus/pci/devices/0000:01:00.0/power/control"
+            ))
+            .unwrap(),
+            "auto\n"
+        );
+        assert_eq!(
+            fs::read_to_string(join_root(
+                &root,
+                "/sys/bus/pci/devices/0000:01:00.1/power/control"
+            ))
+            .unwrap(),
+            "auto\n"
+        );
+        assert_eq!(
+            fs::read_to_string(join_root(
+                &root,
+                "/sys/bus/pci/devices/0000:00:01.0/power/control"
+            ))
+            .unwrap(),
+            "auto\n"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

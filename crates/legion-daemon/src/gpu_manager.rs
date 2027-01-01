@@ -218,7 +218,7 @@ impl GpuManager {
         let (_dgpu, nodes) = self.discover_dgpu_pci_nodes();
         for node in nodes {
             let ctrl = node.join("power/control");
-            if ctrl.exists() {
+            if ctrl.exists() && read_trimmed(&ctrl).as_deref() != Some("auto") {
                 let _ = fs::write(&ctrl, "auto");
             }
         }
