@@ -215,34 +215,88 @@ impl LinuxBackend {
         }
     }
 
+    fn is_system_shutting_down(&self) -> bool {
+        if !self.allow_external_commands {
+            return true;
+        }
+        let Ok(out) = Command::new("systemctl").arg("is-system-running").output() else {
+            return true;
+        };
+        match String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "stopping" => true,
+            "running" | "degraded" | "starting" | "maintenance" => false,
+            _ => true,
+        }
+    }
+
     /// Restores EC fan control, RAPL power limits, and OS power knobs to Lenovo factory
     /// defaults on daemon shutdown/reboot so EC RAM never carries Linux's custom fan curve
     /// or `minifancurve=0` across a warm reboot into Windows, and daemon restarts on battery
     /// never leave RAPL stuck at battery wattage.
     pub fn restore_ec_defaults_for_shutdown(&self) {
+        self.restore_ec_defaults_for_shutdown_inner(self.is_system_shutting_down());
+    }
+
+    fn restore_ec_defaults_for_shutdown_inner(&self, system_stopping: bool) {
         let _ = self.clear_soft_limits();
+        let mut ec_was_dirty = false;
+
         if let Some(full) = self.fan_fullspeed_path() {
-            let _ = Self::write_sysfs(&full, "0");
+            if Self::read_bool_sysfs(&full).unwrap_or(false) {
+                let _ = Self::write_sysfs(&full, "0");
+                ec_was_dirty = true;
+            }
         }
         if let Some(ref lp) = self.paths.legion_platform {
             let lock_path = lp.join("lockfancontroller");
-            if lock_path.exists() {
+            if lock_path.exists() && Self::read_bool_sysfs(&lock_path).unwrap_or(false) {
                 let _ = Self::write_sysfs(&lock_path, "0");
+                ec_was_dirty = true;
             }
         }
         if let Some(ref hwmon) = self.paths.legion_hwmon {
             let mini = hwmon.join("minifancurve");
-            if mini.exists() {
+            if mini.exists() && !Self::read_bool_sysfs(&mini).unwrap_or(true) {
                 let _ = Self::write_sysfs(&mini, "1");
+                ec_was_dirty = true;
             }
         }
+        let auto_points_size = self
+            .paths
+            .legion_hwmon
+            .as_ref()
+            .and_then(|h| read_u32(&h.join("auto_points_size")));
+        if auto_points_size.is_some_and(|n| n != 10) {
+            ec_was_dirty = true;
+        }
+        let size_str = auto_points_size
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "n/a".to_string());
 
         // Toggle power mode to an adjacent mode and always finish in Balanced
         // (mirroring legion-laptop.c's toggle_powermode() with a 1500 ms settle delay).
         // Hardware measurements on IT8227E (J2CN61WW) show the EC takes ~1.0–1.35 s to
         // reload its full 10-point factory ROM fan table after a mode switch; sleeping
         // only 350 ms leaves EC RAM half-loaded across a warm reboot into Windows.
+        // Skip the toggle on clean live `systemctl restart` because BIOS WMI mode
+        // switches emit ACPI power notifications that wake the sleeping dGPU.
         if let Ok(cur_mode) = self.power_mode() {
+            if cur_mode == PowerMode::Custom {
+                ec_was_dirty = true;
+            }
+            if !system_stopping && !ec_was_dirty {
+                if self.allow_external_commands {
+                    eprintln!(
+                        "legion-daemon: skipped EC mode toggle on live service restart (mode={cur_mode:?}, auto_points_size={size_str})"
+                    );
+                }
+                return;
+            }
+
             let temp_mode = match cur_mode {
                 PowerMode::Quiet => PowerMode::Balanced,
                 _ => PowerMode::Quiet,
@@ -262,13 +316,6 @@ impl LinuxBackend {
                 }
             }
             if self.allow_external_commands {
-                let size_str = self
-                    .paths
-                    .legion_hwmon
-                    .as_ref()
-                    .and_then(|h| read_u32(&h.join("auto_points_size")))
-                    .map(|n| n.to_string())
-                    .unwrap_or_else(|| "n/a".to_string());
                 eprintln!(
                     "legion-daemon: restored EC factory defaults for shutdown (mode={final_mode:?}, auto_points_size={size_str})"
                 );
@@ -1131,6 +1178,10 @@ impl HardwareBackend for LinuxBackend {
     }
 
     fn set_power_mode(&self, mode: PowerMode) -> Result<(), BackendError> {
+        if self.power_mode().ok() == Some(mode) {
+            return Ok(());
+        }
+
         let prefer_pp = self.paths.platform_profile_driver.as_deref()
             == Some("lenovo-wmi-gamezone")
             && self.paths.platform_profile_file.is_some();
@@ -3061,5 +3112,79 @@ mod tests {
             assert_eq!(ps, None);
             assert!(guard.cached_dgpu_metrics.is_none());
         }
+    }
+
+    #[test]
+    fn restore_ec_defaults_skips_mode_toggle_on_clean_live_restart() {
+        let sysfs = MockSysfsGuard::new("skip_ec_toggle_live");
+        sysfs.populate_j2cn_kernel7(true, None);
+        sysfs.write("/sys/bus/platform/devices/legion/fan_fullspeed", "0\n");
+        sysfs.write("/sys/bus/platform/devices/legion/lockfancontroller", "0\n");
+        sysfs.write("/sys/class/hwmon/hwmon7/minifancurve", "1\n");
+        sysfs.write("/sys/class/hwmon/hwmon7/auto_points_size", "10\n");
+        sysfs.write(
+            "/sys/class/platform-profile/platform-profile-0/profile",
+            "balanced\n",
+        );
+
+        let backend = LinuxBackend::with_root(sysfs.root.clone()).unwrap();
+        backend.restore_ec_defaults_for_shutdown_inner(false);
+
+        // Raw byte contents keep trailing newlines, proving no redundant writes occurred.
+        assert_eq!(
+            fs::read_to_string(sysfs.root.join("sys/bus/platform/devices/legion/fan_fullspeed"))
+                .unwrap(),
+            "0\n"
+        );
+        assert_eq!(
+            fs::read_to_string(
+                sysfs
+                    .root
+                    .join("sys/bus/platform/devices/legion/lockfancontroller")
+            )
+            .unwrap(),
+            "0\n"
+        );
+        assert_eq!(
+            fs::read_to_string(sysfs.root.join("sys/class/hwmon/hwmon7/minifancurve")).unwrap(),
+            "1\n"
+        );
+        assert_eq!(
+            fs::read_to_string(
+                sysfs
+                    .root
+                    .join("sys/class/platform-profile/platform-profile-0/profile")
+            )
+            .unwrap(),
+            "balanced\n"
+        );
+    }
+
+    #[test]
+    fn set_power_mode_is_noop_when_already_in_target_mode() {
+        let sysfs = MockSysfsGuard::new("power_mode_noop");
+        sysfs.populate_j2cn_kernel7(true, None);
+        sysfs.write(
+            "/sys/class/platform-profile/platform-profile-0/profile",
+            "balanced\n",
+        );
+
+        let backend = LinuxBackend::with_root(sysfs.root.clone()).unwrap();
+        backend.set_power_mode(PowerMode::Balanced).unwrap();
+        assert_eq!(
+            fs::read_to_string(
+                sysfs
+                    .root
+                    .join("sys/class/platform-profile/platform-profile-0/profile")
+            )
+            .unwrap(),
+            "balanced\n"
+        );
+
+        backend.set_power_mode(PowerMode::Quiet).unwrap();
+        assert_eq!(
+            sysfs.read("/sys/class/platform-profile/platform-profile-0/profile"),
+            "low-power"
+        );
     }
 }
