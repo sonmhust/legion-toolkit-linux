@@ -18,10 +18,10 @@ Tested on Lenovo Legion Y9000P IAH7H / 5 Pro 16IAH7H (`82RF`, BIOS `J2CN61WW`) r
 Download the `.deb` from Releases and install it with `apt`:
 
 ```bash
-sudo apt install ./legion-linux-toolkit_2.1.1_amd64.deb
+sudo apt install ./legion-linux-toolkit_2.1.2_amd64.deb
 ```
 
-Upgrading from `legion-ctl` migrates `/etc/legion-ctl/config.toml` automatically. During setup, `postinst` masks conflicting power services (`tlp`, `power-profiles-daemon`, `nvidia-persistenced`), installs the `eDP-1` EDID anti-striping config, probes supported hardware features, and starts `legion-linux-toolkit-daemon`. Running `sudo apt purge legion-linux-toolkit` restores those services and removes managed drop-ins.
+Upgrading from `legion-ctl` migrates `/etc/legion-ctl/config.toml` automatically. During setup, `postinst` masks conflicting power services (`tlp`, `power-profiles-daemon`, `nvidia-persistenced`, `nvidia-powerd`), installs the `eDP-1` EDID anti-striping config, probes supported hardware features, and starts `legion-linux-toolkit-daemon`. Running `sudo apt purge legion-linux-toolkit` restores those services and removes managed drop-ins.
 
 ## Optional: NVIDIA sleep setup
 
@@ -59,7 +59,7 @@ cargo build --release --workspace
 bash deploy/packaging/build_deb.sh
 ```
 
-Output: `dist/legion-linux-toolkit_2.1.1_amd64.deb`. See [deploy/README.md](deploy/README.md) for systemd, udev, and DKMS details.
+Output: `dist/legion-linux-toolkit_2.1.2_amd64.deb`. See [deploy/README.md](deploy/README.md) for systemd, udev, and DKMS details.
 
 ## License
 

@@ -1,6 +1,6 @@
 [package]
 name = "legion-gui"
-version = "2.1.1"
+version.workspace = true
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Tauri desktop GUI and system tray controller for LegionLinuxToolkit"
