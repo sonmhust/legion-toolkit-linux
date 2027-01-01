@@ -17,9 +17,11 @@ pub const VULKAN_ICD_DIR: &str = "/usr/share/vulkan/icd.d";
 
 pub const ENV_NV_PRIME_RENDER_OFFLOAD: &str = "__NV_PRIME_RENDER_OFFLOAD";
 pub const ENV_GLX_VENDOR_LIBRARY_NAME: &str = "__GLX_VENDOR_LIBRARY_NAME";
+pub const ENV_EGL_VENDOR_LIBRARY_FILENAMES: &str = "__EGL_VENDOR_LIBRARY_FILENAMES";
 pub const ENV_VK_LAYER_NV_OPTIMUS: &str = "__VK_LAYER_NV_optimus";
 pub const ENV_DRI_PRIME: &str = "DRI_PRIME";
 pub const ENV_VK_ICD_FILENAMES: &str = "VK_ICD_FILENAMES";
+const MESA_EGL_VENDOR_JSON: &str = "/usr/share/glvnd/egl_vendor.d/50_mesa.json";
 
 pub const DRI_PRIME_DGPU_VALUE: &str = "pci-0000_01_00_0";
 
@@ -197,6 +199,15 @@ pub fn build_igpu_env_plan(intel_icds: &[PathBuf]) -> EnvPlan {
     ];
     let mut set = vec![(ENV_NV_PRIME_RENDER_OFFLOAD, "0".to_string())];
 
+    if Path::new(MESA_EGL_VENDOR_JSON).is_file() {
+        set.push((
+            ENV_EGL_VENDOR_LIBRARY_FILENAMES,
+            MESA_EGL_VENDOR_JSON.to_string(),
+        ));
+    } else {
+        remove.push(ENV_EGL_VENDOR_LIBRARY_FILENAMES);
+    }
+
     if intel_icds.is_empty() {
         remove.push(ENV_VK_ICD_FILENAMES);
     } else {
@@ -209,7 +220,7 @@ pub fn build_igpu_env_plan(intel_icds: &[PathBuf]) -> EnvPlan {
 /// Builds the NVIDIA PRIME render offload environment plan (only used after lease grant).
 pub fn build_dgpu_offload_env_plan() -> EnvPlan {
     EnvPlan {
-        remove: Vec::new(),
+        remove: vec![ENV_EGL_VENDOR_LIBRARY_FILENAMES],
         set: vec![
             (ENV_NV_PRIME_RENDER_OFFLOAD, "1".to_string()),
             (ENV_GLX_VENDOR_LIBRARY_NAME, "nvidia".to_string()),
@@ -522,7 +533,7 @@ mod tests {
 
         for mode in [RuntimeGpuMode::Hybrid, RuntimeGpuMode::DedicatedOffload] {
             let granted = plan_execution_env(mode, true, &icds);
-            assert!(granted.remove.is_empty());
+            assert_eq!(granted.remove, vec![ENV_EGL_VENDOR_LIBRARY_FILENAMES]);
             assert!(granted
                 .set
                 .contains(&(ENV_NV_PRIME_RENDER_OFFLOAD, "1".to_string())));

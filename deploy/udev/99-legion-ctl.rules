@@ -34,4 +34,5 @@ ACTION=="add|bind|change", SUBSYSTEM=="pci", KERNEL=="0000:00:01.0", ATTR{vendor
 #    Prevents Xorg/display managers/background daemons from opening /dev/nvidia* on AC boot
 #    while keeping Intel i915 render nodes (0x8086) completely untouched.
 ACTION=="add|change", KERNEL=="nvidia*", TEST=="/etc/legion-linux-toolkit/gpu-lock-on-boot", OWNER="root", GROUP="root", MODE="0600", TAG-="uaccess"
+ACTION=="add|change", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", ATTRS{vendor}=="0x10de", TEST=="/etc/legion-linux-toolkit/gpu-lock-on-boot", OWNER="root", GROUP="root", MODE="0600", TAG-="uaccess"
 ACTION=="add|change", SUBSYSTEM=="drm", KERNEL=="renderD*", ATTRS{vendor}=="0x10de", TEST=="/etc/legion-linux-toolkit/gpu-lock-on-boot", OWNER="root", GROUP="root", MODE="0600", TAG-="uaccess"

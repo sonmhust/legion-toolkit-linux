@@ -123,7 +123,14 @@ impl GpuManager {
         self.active_leases.clone()
     }
 
-    /// Discovers `/dev/nvidia*` and ONLY NVIDIA-owned (`vendor == 0x10de`) `/dev/dri/renderD*` nodes.
+    /// Returns `true` for primary DRM device names like `card1`, `card2` (never connectors like `card2-DP-3`).
+    fn is_drm_primary_card_name(name: &str) -> bool {
+        name.strip_prefix("card")
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+    }
+
+    /// Discovers `/dev/nvidia*`, `/dev/nvidia-caps/*`, and ONLY NVIDIA-owned (`vendor == 0x10de`)
+    /// `/dev/dri/renderD*` and `/dev/dri/card[0-9]*` nodes.
     fn discover_nvidia_dev_nodes(&self) -> Vec<PathBuf> {
         let mut nodes = Vec::new();
         for entry in sorted_entries(&join_root(&self.root, "/dev")) {
@@ -134,12 +141,17 @@ impl GpuManager {
                 nodes.push(entry);
             }
         }
+        for entry in sorted_entries(&join_root(&self.root, "/dev/nvidia-caps")) {
+            if !entry.is_dir() {
+                nodes.push(entry);
+            }
+        }
 
         for entry in sorted_entries(&join_root(&self.root, "/sys/class/drm")) {
             let Some(name) = entry.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if !name.starts_with("renderD") {
+            if !name.starts_with("renderD") && !Self::is_drm_primary_card_name(name) {
                 continue;
             }
             let is_nvidia = read_trimmed(&entry.join("device/vendor"))
@@ -521,10 +533,19 @@ mod tests {
     fn seed_gpu_fixture(root: &Path) {
         write_file(root, "/dev/nvidia0", "");
         write_file(root, "/dev/nvidiactl", "");
+        write_file(root, "/dev/nvidia-caps/nvidia-cap2", "");
+        set_file_mode(&join_root(root, "/dev/nvidia-caps/nvidia-cap2"), 0o444);
+        write_file(root, "/dev/dri/card1", "");
+        write_file(root, "/dev/dri/card2", "");
         write_file(root, "/dev/dri/renderD128", "");
         write_file(root, "/dev/dri/renderD129", "");
-        // Make Intel iGPU renderD128 mode 0666 so we can prove it is never touched
+        // Make Intel iGPU card1/renderD128 mode 0666 so we can prove they are never touched
+        set_file_mode(&join_root(root, "/dev/dri/card1"), 0o666);
+        set_file_mode(&join_root(root, "/dev/dri/card2"), 0o666);
         set_file_mode(&join_root(root, "/dev/dri/renderD128"), 0o666);
+        write_file(root, "/sys/class/drm/card1/device/vendor", "0x8086\n");
+        write_file(root, "/sys/class/drm/card2/device/vendor", "0x10de\n");
+        write_file(root, "/sys/class/drm/card2-DP-3/device/vendor", "0x10de\n");
         write_file(
             root,
             "/sys/class/drm/renderD128/device/vendor",
@@ -615,8 +636,11 @@ mod tests {
         assert!(mgr.vfs_locked());
         assert_eq!(file_mode(&join_root(&root, "/dev/nvidia0")), 0o600);
         assert_eq!(file_mode(&join_root(&root, "/dev/nvidiactl")), 0o600);
+        assert_eq!(file_mode(&join_root(&root, "/dev/nvidia-caps/nvidia-cap2")), 0o600);
+        assert_eq!(file_mode(&join_root(&root, "/dev/dri/card2")), 0o600);
         assert_eq!(file_mode(&join_root(&root, "/dev/dri/renderD129")), 0o600);
-        // Intel i915 renderD128 untouched
+        // Intel i915 card1 and renderD128 untouched
+        assert_eq!(file_mode(&join_root(&root, "/dev/dri/card1")), 0o666);
         assert_eq!(file_mode(&join_root(&root, "/dev/dri/renderD128")), 0o666);
         assert_eq!(fs::read_to_string(&mode_file).unwrap(), "hybrid\n");
         assert_eq!(file_mode(&mode_file), 0o644);
@@ -645,6 +669,8 @@ mod tests {
         assert!(granted.granted);
         assert!(!mgr.vfs_locked());
         assert_eq!(file_mode(&join_root(&root, "/dev/nvidia0")), 0o666);
+        assert_eq!(file_mode(&join_root(&root, "/dev/nvidia-caps/nvidia-cap2")), 0o666);
+        assert_eq!(file_mode(&join_root(&root, "/dev/dri/card2")), 0o666);
         assert_eq!(file_mode(&join_root(&root, "/dev/dri/renderD129")), 0o666);
         let lease_id = granted.lease.unwrap().lease_id;
 
@@ -652,6 +678,7 @@ mod tests {
         assert!(mgr.release_lease(&lease_id));
         assert!(mgr.vfs_locked());
         assert_eq!(file_mode(&join_root(&root, "/dev/nvidia0")), 0o600);
+        assert_eq!(file_mode(&join_root(&root, "/dev/dri/card2")), 0o600);
         assert_eq!(file_mode(&join_root(&root, "/dev/dri/renderD129")), 0o600);
 
         // Explicit cli: prefix granted, dead PID pruned -> re-locks VFS
@@ -747,7 +774,10 @@ mod tests {
         assert_eq!(file_mode(&sentinel), 0o644);
         assert_eq!(file_mode(&join_root(&root, "/dev/nvidia0")), 0o600);
         assert_eq!(file_mode(&join_root(&root, "/dev/nvidiactl")), 0o600);
+        assert_eq!(file_mode(&join_root(&root, "/dev/nvidia-caps/nvidia-cap2")), 0o600);
+        assert_eq!(file_mode(&join_root(&root, "/dev/dri/card2")), 0o600);
         assert_eq!(file_mode(&join_root(&root, "/dev/dri/renderD129")), 0o600);
+        assert_eq!(file_mode(&join_root(&root, "/dev/dri/card1")), 0o666);
         assert_eq!(file_mode(&join_root(&root, "/dev/dri/renderD128")), 0o666);
         assert_eq!(fs::read_to_string(&mode_file).unwrap(), "integrated\n");
 

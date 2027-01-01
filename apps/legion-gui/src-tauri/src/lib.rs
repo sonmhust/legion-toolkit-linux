@@ -263,8 +263,52 @@ async fn daemon_call(
     }
 }
 
+#[cfg(target_os = "linux")]
+fn pin_gui_process_to_igpu() {
+    const MESA_EGL_VENDOR_JSON: &str = "/usr/share/glvnd/egl_vendor.d/50_mesa.json";
+    const VULKAN_ICD_DIR: &str = "/usr/share/vulkan/icd.d";
+
+    if std::env::var_os("__EGL_VENDOR_LIBRARY_FILENAMES").is_none()
+        && std::path::Path::new(MESA_EGL_VENDOR_JSON).is_file()
+    {
+        std::env::set_var("__EGL_VENDOR_LIBRARY_FILENAMES", MESA_EGL_VENDOR_JSON);
+    }
+    if std::env::var_os("__GLX_VENDOR_LIBRARY_NAME").is_none() {
+        std::env::set_var("__GLX_VENDOR_LIBRARY_NAME", "mesa");
+    }
+    if std::env::var_os("__NV_PRIME_RENDER_OFFLOAD").is_none() {
+        std::env::set_var("__NV_PRIME_RENDER_OFFLOAD", "0");
+    }
+    if std::env::var_os("VK_ICD_FILENAMES").is_none() {
+        if let Ok(rd) = std::fs::read_dir(VULKAN_ICD_DIR) {
+            let mut intel_icds: Vec<String> = rd
+                .flatten()
+                .filter_map(|e| {
+                    let path = e.path();
+                    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+                    if name.ends_with(".json")
+                        && name.contains("intel")
+                        && !name.contains("nvidia")
+                    {
+                        Some(path.to_string_lossy().into_owned())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            intel_icds.sort();
+            if !intel_icds.is_empty() {
+                std::env::set_var("VK_ICD_FILENAMES", intel_icds.join(":"));
+            }
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    pin_gui_process_to_igpu();
+
     let cli = parse_cli_args(std::env::args());
     let display = display::default_display_backend(cli.mock_display);
     let socket_endpoint = ipc_client::resolve_socket_endpoint(cli.socket.as_deref());

@@ -392,7 +392,7 @@ if [ "$1" = "configure" ] || [ "$1" = "triggered" ]; then
     # Reload udev rules
     if command -v udevadm >/dev/null 2>&1; then
         udevadm control --reload-rules >/dev/null 2>&1 || true
-        udevadm trigger --subsystem-match=backlight --subsystem-match=hidraw --subsystem-match=power_supply --subsystem-match=leds --subsystem-match=pci >/dev/null 2>&1 || true
+        udevadm trigger --subsystem-match=backlight --subsystem-match=hidraw --subsystem-match=power_supply --subsystem-match=leds >/dev/null 2>&1 || true
     fi
 
     # 4. Non-fatal DKMS build/install of patched legion-laptop/0.1.12
@@ -603,7 +603,7 @@ Environment="SYSTEMD_SLEEP_FREEZE_USER_SESSIONS=false"'
             HAS_NVIDIA_DRV=1
         fi
     fi
-    if [ "$HAS_NVIDIA_DRV" -eq 0 ] && command -v lspci >/dev/null 2>&1 && lspci -n 2>/dev/null | grep -qi '10de:'; then
+    if [ "$HAS_NVIDIA_DRV" -eq 0 ] && grep -qi '^0x10de$' /sys/bus/pci/devices/*/vendor 2>/dev/null; then
         if [ ! -f "$NOUVEAU_BL" ]; then
             cat > "$NOUVEAU_BL" <<'BL_EOF'
 # Managed by LegionLinuxToolkit: prevents nouveau probe crash, 45W idle drain, and

@@ -579,19 +579,19 @@ impl XrandrDisplay {
         };
         let outputs = display.query_outputs()?;
         if select_internal_panel(&outputs).is_none() {
-            return Err("xrandr --query returned no connected outputs".to_string());
+            return Err("xrandr --current returned no connected outputs".to_string());
         }
         Ok(display)
     }
 
     fn query_outputs(&self) -> Result<Vec<XrandrOutput>, String> {
         let output = Command::new("xrandr")
-            .arg("--query")
+            .arg("--current")
             .output()
-            .map_err(|err| format!("failed to execute xrandr --query: {err}"))?;
+            .map_err(|err| format!("failed to execute xrandr --current: {err}"))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            return Err(format!("xrandr --query failed: {stderr}"));
+            return Err(format!("xrandr --current failed: {stderr}"));
         }
         let stdout = String::from_utf8_lossy(&output.stdout);
         Ok(parse_xrandr_query(&stdout))
@@ -606,6 +606,7 @@ impl XrandrDisplay {
 
     fn run_xrandr(&self, args: &[String]) -> Result<(), String> {
         let output = Command::new("xrandr")
+            .arg("--current")
             .args(args)
             .output()
             .map_err(|err| format!("failed to execute xrandr {}: {err}", args.join(" ")))?;

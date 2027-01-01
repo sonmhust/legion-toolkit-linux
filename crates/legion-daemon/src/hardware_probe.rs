@@ -383,6 +383,72 @@ fn probe_battery_info(root: &Path) -> Option<BatteryHardwareInfo> {
     })
 }
 
+fn is_pci_suspended(dir: &Path) -> bool {
+    read_trimmed(&dir.join("power/runtime_status")).as_deref() == Some("suspended")
+}
+
+fn lookup_pci_ids_name(root: &Path, vendor_hex: &str, device_hex: &str) -> Option<String> {
+    let vendor = vendor_hex
+        .trim()
+        .trim_start_matches("0x")
+        .trim_start_matches("0X")
+        .to_ascii_lowercase();
+    let device = device_hex
+        .trim()
+        .trim_start_matches("0x")
+        .trim_start_matches("0X")
+        .to_ascii_lowercase();
+    if vendor.is_empty() || device.is_empty() {
+        return None;
+    }
+
+    let candidates = [
+        join_root(root, "/usr/share/misc/pci.ids"),
+        join_root(root, "/usr/share/hwdata/pci.ids"),
+    ];
+    let text = candidates
+        .iter()
+        .find_map(|path| fs::read_to_string(path).ok())?;
+
+    let mut in_vendor = false;
+    let mut vendor_name = String::new();
+    for line in text.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with("C ") || line.starts_with("C\t") {
+            break;
+        }
+        if !line.starts_with(char::is_whitespace) {
+            if in_vendor {
+                return None;
+            }
+            let Some((vid, rest)) = line.split_once(char::is_whitespace) else {
+                continue;
+            };
+            if vid.eq_ignore_ascii_case(&vendor) {
+                in_vendor = true;
+                vendor_name = rest.trim().to_string();
+            }
+            continue;
+        }
+        if in_vendor && line.starts_with('\t') && !line.starts_with("\t\t") {
+            let trimmed = &line[1..];
+            let Some((did, rest)) = trimmed.split_once(char::is_whitespace) else {
+                continue;
+            };
+            if did.eq_ignore_ascii_case(&device) {
+                let dev_name = rest.trim();
+                if vendor_name.is_empty() {
+                    return Some(dev_name.to_string()).filter(|s| !s.is_empty());
+                }
+                return Some(format!("{vendor_name} {dev_name}"));
+            }
+        }
+    }
+    None
+}
+
 fn lspci_device_name(slot: &str, allow_external_commands: bool) -> Option<String> {
     if !allow_external_commands {
         return None;
@@ -442,13 +508,21 @@ fn probe_gpus(root: &Path, allow_external_commands: bool) -> GpuProbeResult {
             && class.as_deref().is_some_and(|c| c.starts_with("0x0300"))
         {
             let dev_id = read_trimmed(&dir.join("device")).unwrap_or_default();
-            igpu_model = lspci_device_name(&slot, allow_external_commands).or_else(|| {
-                if dev_id.is_empty() {
-                    Some("Intel Integrated GPU".to_string())
-                } else {
-                    Some(format!("Intel Integrated GPU ({dev_id})"))
-                }
-            });
+            igpu_model = lookup_pci_ids_name(root, "0x8086", &dev_id)
+                .or_else(|| {
+                    if !is_pci_suspended(&dir) {
+                        lspci_device_name(&slot, allow_external_commands)
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| {
+                    if dev_id.is_empty() {
+                        Some("Intel Integrated GPU".to_string())
+                    } else {
+                        Some(format!("Intel Integrated GPU ({dev_id})"))
+                    }
+                });
         }
 
         if dgpu_dir.is_none()
@@ -458,7 +532,8 @@ fn probe_gpus(root: &Path, allow_external_commands: bool) -> GpuProbeResult {
                 .is_some_and(|c| c.starts_with("0x0300") || c.starts_with("0x0302"))
         {
             let dev_id = read_trimmed(&dir.join("device")).unwrap_or_default();
-            dgpu_model = lspci_device_name(&slot, allow_external_commands).or_else(|| {
+            // Never call `lspci` on NVIDIA dGPUs: reading PCI config space wakes D3cold.
+            dgpu_model = lookup_pci_ids_name(root, "0x10de", &dev_id).or_else(|| {
                 if dev_id.is_empty() {
                     Some("NVIDIA Discrete GPU".to_string())
                 } else {
@@ -1226,6 +1301,50 @@ mod tests {
             Some("Requires NVIDIA driver bound to RTX GPU")
         );
         assert!(!profile.edid_antiflicker_guarded);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn probe_gpus_resolves_pci_ids_without_lspci() {
+        let root = temp_root("pci_ids");
+        write_file(&root, "/sys/bus/pci/devices/0000:00:02.0/vendor", "0x8086\n");
+        write_file(&root, "/sys/bus/pci/devices/0000:00:02.0/device", "0x4626\n");
+        write_file(&root, "/sys/bus/pci/devices/0000:00:02.0/class", "0x030000\n");
+        write_file(
+            &root,
+            "/sys/bus/pci/devices/0000:00:02.0/power/runtime_status",
+            "active\n",
+        );
+        write_file(&root, "/sys/bus/pci/devices/0000:01:00.0/vendor", "0x10de\n");
+        write_file(&root, "/sys/bus/pci/devices/0000:01:00.0/device", "0x2560\n");
+        write_file(&root, "/sys/bus/pci/devices/0000:01:00.0/class", "0x030000\n");
+        write_file(
+            &root,
+            "/sys/bus/pci/devices/0000:01:00.0/power/runtime_status",
+            "suspended\n",
+        );
+        write_file(
+            &root,
+            "/usr/share/misc/pci.ids",
+            "# sample pci.ids\n\
+10de  NVIDIA Corporation\n\
+\t2560  GA106M [GeForce RTX 3060 Mobile / Max-Q]\n\
+\t\t17aa 3ae8  Legion Y9000P\n\
+8086  Intel Corporation\n\
+\t4626  Alder Lake-P Integrated Graphics Controller\n\
+C 03  Display controller\n",
+        );
+
+        let profile = probe_hardware_from_root(&root, "test", false);
+        assert_eq!(
+            profile.igpu_model.as_deref(),
+            Some("Intel Corporation Alder Lake-P Integrated Graphics Controller")
+        );
+        assert_eq!(
+            profile.dgpu_model.as_deref(),
+            Some("NVIDIA Corporation GA106M [GeForce RTX 3060 Mobile / Max-Q]")
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
