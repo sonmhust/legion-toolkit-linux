@@ -184,4 +184,9 @@ pub trait HardwareBackend: Send + Sync {
     fn deactivate_dgpu(&self) -> Result<Vec<u32>, BackendError> {
         Err(BackendError::Unsupported)
     }
+
+    /// Controls whether active dGPU queries (`nvidia-smi`, `nvidia-smi -pl`) are permitted.
+    /// The daemon disables this whenever NVIDIA device nodes are VFS-locked (even on AC)
+    /// so its own polling never resets RTD3 idle timers.
+    fn set_dgpu_queries_allowed(&self, _allowed: bool) {}
 }

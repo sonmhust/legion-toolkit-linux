@@ -535,6 +535,7 @@ if [ "$1" = "configure" ] || [ "$1" = "triggered" ]; then
     fi
     resolve_conflict_service "power-profiles-daemon" "writes /sys/class/platform-profile/platform-profile-0 and is D-Bus-activated by Cinnamon unless masked" "mask"
     resolve_conflict_service "nvidia-persistenced" "holds the NVIDIA dGPU awake in D0 24/7, preventing D3cold battery sleep" "mask"
+    resolve_conflict_service "nvidia-powerd" "opens /dev/nvidia* as root on AC boot and prevents the RTX dGPU from staying asleep in IntegratedOnly mode" "mask"
 
     if command -v dpkg-query >/dev/null 2>&1; then
         thermald_info="$(dpkg-query -W -f='${Status}\t${Version}' thermald 2>/dev/null || true)"
@@ -727,8 +728,10 @@ PY
         update-initramfs -u -k "${KVER}" >/dev/null 2>&1 || echo "${TAG} Warning: update-initramfs returned non-zero status (check manually)."
     fi
 
-    # 8. Install-time hardware & BIOS probe BEFORE starting daemon
+    # 8. Install-time hardware & BIOS probe + sync early boot GPU lock sentinel BEFORE starting daemon
     if [ -x /usr/bin/legion-toolkit-daemon ]; then
+        echo "${TAG} Syncing early boot GPU lock sentinel..."
+        /usr/bin/legion-toolkit-daemon --early-gpu-lock >/dev/null 2>&1 || true
         echo "${TAG} Running install-time hardware & BIOS probe..."
         if /usr/bin/legion-toolkit-daemon --probe-hardware --output "${HARDWARE_PROFILE}"; then
             chown root:"${GROUP_NAME}" "${HARDWARE_PROFILE}" 2>/dev/null || true
@@ -748,6 +751,13 @@ PY
         else
             systemctl start legion-linux-toolkit-daemon.service >/dev/null 2>&1 || true
         fi
+    fi
+
+    # Remove stale legacy autostart entry to avoid launching two GUI instances at login
+    if [ -e /etc/xdg/autostart/legion-gui.desktop ] || [ -L /etc/xdg/autostart/legion-gui.desktop ]; then
+        cp -a /etc/xdg/autostart/legion-gui.desktop "${BACKUP_DIR}/legion-gui.desktop.bak"
+        rm -f /etc/xdg/autostart/legion-gui.desktop
+        echo "${TAG} Backed up and removed stale /etc/xdg/autostart/legion-gui.desktop."
     fi
 
     # 10. Refresh desktop database & icon cache

@@ -272,6 +272,8 @@ export class TuningView {
       opt: this.optimizerDraft,
       gpuApps: this.gpuAppsDraft,
       desktopLen: this.desktopApps.length,
+      boost: ds?.build_boost_active ?? false,
+      boostPct: state.config?.power_optimizer.build_boost_battery_pct ?? 65,
       guard: state.config?.thermal_guard ?? null,
       caps: state.capabilities,
       features: ds?.hardware_profile?.features ?? null,
@@ -1073,10 +1075,42 @@ export class TuningView {
           )
         );
       }
+      const boostActive = Boolean(ds?.build_boost_active);
+      const boostPct = opt?.build_boost_battery_pct ?? 65;
       optCard.appendChild(
         el(
           "div",
-          { style: "display:flex;justify-content:flex-end;margin-top:4px" },
+          {
+            style:
+              "display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:4px;flex-wrap:wrap",
+          },
+          el(
+            "div",
+            { style: "display:inline-flex;align-items:center" },
+            el(
+              "button",
+              {
+                type: "button",
+                class: `btn btn-sm${boostActive ? " btn--primary" : ""}`,
+                disabled,
+                onclick: () =>
+                  void api
+                    .setBuildBoost(!boostActive, 900)
+                    .then((res) => {
+                      store.updateBuildBoost(res.active, res.expires_at_ms);
+                      showToast(
+                        res.active
+                          ? t("overview.toastBoostOn", { pct: boostPct })
+                          : t("overview.toastBoostOff"),
+                        "success"
+                      );
+                    })
+                    .catch(() => showToast(t("errors.generic"), "error")),
+              },
+              boostActive ? t("overview.boostOn", { pct: boostPct }) : t("overview.boostOff")
+            ),
+            infoTip(t("overview.boostInfo"))
+          ),
           el(
             "button",
             {

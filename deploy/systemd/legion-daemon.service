@@ -18,7 +18,8 @@
 
 [Unit]
 Description=LegionLinuxToolkit Hardware Control Daemon
-After=local-fs.target systemd-udevd.service systemd-udev-settle.service dbus.service
+After=local-fs.target systemd-udevd.service
+Before=display-manager.service lightdm.service gdm.service gdm3.service sddm.service nvidia-powerd.service
 Wants=systemd-udevd.service
 
 [Service]
@@ -37,6 +38,7 @@ ConfigurationDirectory=legion-linux-toolkit
 ConfigurationDirectoryMode=0750
 
 EnvironmentFile=-/etc/legion-linux-toolkit/daemon.env
+ExecStartPre=-/usr/bin/legion-toolkit-daemon --early-gpu-lock
 ExecStart=/usr/bin/legion-toolkit-daemon
 
 KillSignal=SIGTERM

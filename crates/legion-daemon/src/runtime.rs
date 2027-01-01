@@ -329,11 +329,13 @@ impl RuntimeInner {
 
     fn set_runtime_gpu_mode_locked(
         &mut self,
+        backend: &Arc<dyn HardwareBackend>,
         config_store: &ConfigStore,
         events_tx: &broadcast::Sender<IpcEvent>,
         mode: RuntimeGpuMode,
     ) {
         self.gpu_manager.set_mode(mode);
+        backend.set_dgpu_queries_allowed(!self.gpu_manager.vfs_locked());
         self.config.runtime_gpu_mode = mode;
         let _ = config_store.save(&self.config);
         let _ = events_tx.send(IpcEvent::RuntimeGpuModeChanged {
@@ -783,7 +785,7 @@ impl RuntimeInner {
                     }
                 }
                 AutomationAction::SetRuntimeGpuMode { mode } => {
-                    self.set_runtime_gpu_mode_locked(config_store, events_tx, *mode);
+                    self.set_runtime_gpu_mode_locked(backend, config_store, events_tx, *mode);
                     applied_steps += 1;
                 }
                 AutomationAction::ApplyPowerOptimizer => {
@@ -971,6 +973,7 @@ impl RuntimeInner {
 
         if sanitized.runtime_gpu_mode != prev_runtime_gpu_mode {
             self.gpu_manager.set_mode(sanitized.runtime_gpu_mode);
+            backend.set_dgpu_queries_allowed(!self.gpu_manager.vfs_locked());
             let _ = events_tx.send(IpcEvent::RuntimeGpuModeChanged {
                 mode: self.gpu_manager.mode(),
                 vfs_locked: self.gpu_manager.vfs_locked(),
@@ -1226,6 +1229,16 @@ impl DaemonRuntime {
         allow_external_commands: bool,
     ) -> Result<Self, RpcError> {
         let config = config_store.load_or_init()?;
+        let mut gpu_manager = GpuManager::new(
+            sysfs_root.clone(),
+            gpu_mode_file,
+            allow_external_commands,
+            config.runtime_gpu_mode,
+        );
+        if backend_name == "mock" && cfg!(unix) {
+            gpu_manager = gpu_manager.with_proc_root(PathBuf::from("/proc"));
+        }
+        backend.set_dgpu_queries_allowed(!gpu_manager.vfs_locked());
         let caps = backend.capabilities();
         let device_info = backend.device_info();
 
@@ -1311,15 +1324,6 @@ impl DaemonRuntime {
         #[cfg(not(target_os = "linux"))]
         let external_display_connected = false;
 
-        let mut gpu_manager = GpuManager::new(
-            sysfs_root.clone(),
-            gpu_mode_file,
-            allow_external_commands,
-            config.runtime_gpu_mode,
-        );
-        if backend_name == "mock" && cfg!(unix) {
-            gpu_manager = gpu_manager.with_proc_root(PathBuf::from("/proc"));
-        }
         let mut power_optimizer =
             PowerOptimizerController::new(sysfs_root.clone(), allow_external_commands);
         if config.power_optimizer.enabled {
@@ -1803,6 +1807,8 @@ impl DaemonRuntime {
 
         // 0. Prune exited GPU leases, enforce VFS lock on late-created nodes, & auto-expire Build Boost
         if inner.gpu_manager.prune_dead_leases() {
+            self.backend
+                .set_dgpu_queries_allowed(!inner.gpu_manager.vfs_locked());
             let _ = self.events_tx.send(IpcEvent::RuntimeGpuModeChanged {
                 mode: inner.gpu_manager.mode(),
                 vfs_locked: inner.gpu_manager.vfs_locked(),
@@ -2360,6 +2366,7 @@ impl DaemonRuntime {
                 let parsed: SetRuntimeGpuModeParams = parse_params(params)?;
                 let mut inner = self.inner.lock().await;
                 inner.set_runtime_gpu_mode_locked(
+                    &self.backend,
                     &self.config_store,
                     &self.events_tx,
                     parsed.mode,
@@ -2386,6 +2393,8 @@ impl DaemonRuntime {
                     .gpu_manager
                     .acquire_lease(&parsed.app_id, parsed.pid, &apps);
                 if res.granted {
+                    self.backend
+                        .set_dgpu_queries_allowed(!inner.gpu_manager.vfs_locked());
                     let _ = self.events_tx.send(IpcEvent::RuntimeGpuModeChanged {
                         mode: inner.gpu_manager.mode(),
                         vfs_locked: inner.gpu_manager.vfs_locked(),
@@ -2400,6 +2409,8 @@ impl DaemonRuntime {
                 let mut inner = self.inner.lock().await;
                 let released = inner.gpu_manager.release_lease(&parsed.lease_id);
                 if released {
+                    self.backend
+                        .set_dgpu_queries_allowed(!inner.gpu_manager.vfs_locked());
                     let _ = self.events_tx.send(IpcEvent::RuntimeGpuModeChanged {
                         mode: inner.gpu_manager.mode(),
                         vfs_locked: inner.gpu_manager.vfs_locked(),

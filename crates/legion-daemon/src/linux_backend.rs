@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -125,6 +126,7 @@ pub struct LinuxBackend {
     capabilities: Capabilities,
     device_info: DeviceInfo,
     rapl_snapshot: RaplSnapshot,
+    dgpu_queries_allowed: AtomicBool,
     state: Mutex<LinuxInternalState>,
 }
 
@@ -195,6 +197,7 @@ impl LinuxBackend {
             capabilities,
             device_info,
             rapl_snapshot,
+            dgpu_queries_allowed: AtomicBool::new(true),
             state: Mutex::new(LinuxInternalState::default()),
         })
     }
@@ -498,9 +501,10 @@ impl LinuxBackend {
         state: &mut LinuxInternalState,
         on_battery: bool,
     ) -> (Option<f32>, Option<f32>, Option<String>, Vec<DgpuProcess>) {
-        // Never invoke `nvidia-smi` on battery: opening /dev/nvidia0 resets RTD3 idle timers
-        // and prevents the RTX dGPU from entering D3cold sleep.
-        if on_battery {
+        // Never invoke `nvidia-smi` on battery or while NVIDIA nodes are VFS-locked (even on AC):
+        // opening /dev/nvidia0 resets RTD3 idle timers and prevents the RTX dGPU from sleeping.
+        let queries_allowed = self.dgpu_queries_allowed.load(Ordering::Acquire);
+        if on_battery || !queries_allowed {
             state.cached_dgpu_metrics = None;
             let procs = if self
                 .paths
@@ -684,6 +688,15 @@ impl HardwareBackend for LinuxBackend {
 
     fn device_info(&self) -> DeviceInfo {
         self.device_info.clone()
+    }
+
+    fn set_dgpu_queries_allowed(&self, allowed: bool) {
+        self.dgpu_queries_allowed.store(allowed, Ordering::Release);
+        if !allowed {
+            if let Ok(mut guard) = self.state.lock() {
+                guard.cached_dgpu_metrics = None;
+            }
+        }
     }
 
     fn dgpu_status(&self) -> Result<DgpuStatus, BackendError> {
@@ -1519,9 +1532,10 @@ impl HardwareBackend for LinuxBackend {
                     applied_gpu = true;
                 }
             }
-            // Only call nvidia-smi -pl if dGPU is currently Active (never wake D3cold!).
+            // Only call nvidia-smi -pl if queries are allowed and dGPU is currently Active (never wake D3cold!).
             if !applied_gpu
                 && self.allow_external_commands
+                && self.dgpu_queries_allowed.load(Ordering::Acquire)
                 && self.read_dgpu_power_state() == DgpuPowerState::Active
             {
                 let mut state = self.state.lock().map_err(|_| BackendError::Busy)?;
@@ -1587,7 +1601,7 @@ impl HardwareBackend for LinuxBackend {
             }
         }
 
-        if self.allow_external_commands {
+        if self.allow_external_commands && self.dgpu_queries_allowed.load(Ordering::Acquire) {
             let mut state = self.state.lock().map_err(|_| BackendError::Busy)?;
             if state.nvidia_pl_modified && self.read_dgpu_power_state() == DgpuPowerState::Active {
                 if let Some(default_pl) = state.nvidia_default_pl_w {
@@ -2995,5 +3009,57 @@ mod tests {
             sysfs.read("/sys/class/powercap/intel-rapl:0/constraint_1_power_limit_uw"),
             "135000000"
         );
+    }
+
+    #[test]
+    fn dgpu_queries_disallowed_clears_cache_and_skips_active_query_on_ac() {
+        let sysfs = MockSysfsGuard::new("dgpu_queries_disallowed");
+        sysfs.populate_j2cn_kernel7(true, None);
+        sysfs.write("/sys/class/power_supply/ADP0/online", "1\n");
+
+        let backend = LinuxBackend::with_root(sysfs.root.clone()).unwrap();
+        assert!(backend.dgpu_queries_allowed.load(Ordering::Acquire));
+
+        {
+            let mut guard = backend.state.lock().unwrap();
+            guard.cached_dgpu_metrics = Some(CachedDgpuMetrics {
+                captured_at: Instant::now(),
+                gpu_temp_c: Some(61.0),
+                gpu_w: Some(32.0),
+                pstate: Some("P0".to_string()),
+                procs: Vec::new(),
+            });
+        }
+
+        // Allowed on AC: cache hit returns cached metrics.
+        {
+            let mut guard = backend.state.lock().unwrap();
+            let (t, w, ps, _) = backend.query_active_dgpu_metrics_cached(&mut guard, false);
+            assert_eq!(t, Some(61.0));
+            assert_eq!(w, Some(32.0));
+            assert_eq!(ps.as_deref(), Some("P0"));
+        }
+
+        // Disabling clears cache immediately.
+        backend.set_dgpu_queries_allowed(false);
+        assert!(!backend.dgpu_queries_allowed.load(Ordering::Acquire));
+        assert!(backend.state.lock().unwrap().cached_dgpu_metrics.is_none());
+
+        // Even if cache were populated while disallowed, AC query skips it and clears cache.
+        {
+            let mut guard = backend.state.lock().unwrap();
+            guard.cached_dgpu_metrics = Some(CachedDgpuMetrics {
+                captured_at: Instant::now(),
+                gpu_temp_c: Some(58.0),
+                gpu_w: Some(28.0),
+                pstate: Some("P0".to_string()),
+                procs: Vec::new(),
+            });
+            let (t, w, ps, _) = backend.query_active_dgpu_metrics_cached(&mut guard, false);
+            assert_eq!(t, None);
+            assert_eq!(w, None);
+            assert_eq!(ps, None);
+            assert!(guard.cached_dgpu_metrics.is_none());
+        }
     }
 }

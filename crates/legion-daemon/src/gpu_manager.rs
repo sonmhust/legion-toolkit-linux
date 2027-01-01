@@ -6,6 +6,25 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use legion_core::{AcquireGpuLeaseResult, GpuAppProfile, GpuLeaseInfo, RuntimeGpuMode};
+use serde::Deserialize;
+
+pub const GPU_LOCK_ON_BOOT_SENTINEL: &str = "/etc/legion-linux-toolkit/gpu-lock-on-boot";
+
+#[derive(Debug, Default, Deserialize)]
+struct EarlyGpuConfig {
+    #[serde(default)]
+    runtime_gpu_mode: Option<RuntimeGpuMode>,
+}
+
+fn read_configured_runtime_gpu_mode(config_path: &Path) -> RuntimeGpuMode {
+    let Ok(raw) = fs::read_to_string(config_path) else {
+        return RuntimeGpuMode::IntegratedOnly;
+    };
+    toml::from_str::<EarlyGpuConfig>(&raw)
+        .ok()
+        .and_then(|c| c.runtime_gpu_mode)
+        .unwrap_or(RuntimeGpuMode::IntegratedOnly)
+}
 
 fn join_root(root: &Path, abs: &str) -> PathBuf {
     root.join(abs.trim_start_matches('/'))
@@ -267,6 +286,49 @@ impl GpuManager {
         }
     }
 
+    fn sync_boot_lock_sentinel(&self, mode: RuntimeGpuMode) {
+        let sentinel = join_root(&self.root, GPU_LOCK_ON_BOOT_SENTINEL);
+        match mode {
+            RuntimeGpuMode::IntegratedOnly | RuntimeGpuMode::Hybrid => {
+                if let Some(parent) = sentinel.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                }
+                if fs::write(&sentinel, "1\n").is_ok() {
+                    set_file_mode(&sentinel, 0o644);
+                }
+            }
+            RuntimeGpuMode::DedicatedOffload => {
+                let _ = fs::remove_file(&sentinel);
+            }
+        }
+    }
+
+    /// Runs before display managers and `nvidia-powerd` during boot to sync the udev
+    /// sentinel, clamp NVIDIA device nodes to `0600 root:root`, and set PCIe runtime PM
+    /// to `auto` without touching Intel `i915` nodes.
+    pub fn early_boot_lock(
+        root: &Path,
+        config_path: &Path,
+        gpu_mode_file: &Path,
+        allow_external_commands: bool,
+    ) -> RuntimeGpuMode {
+        let mode = read_configured_runtime_gpu_mode(config_path);
+        let _mgr = Self::new(
+            root.to_path_buf(),
+            gpu_mode_file.to_path_buf(),
+            allow_external_commands,
+            mode,
+        );
+        if allow_external_commands && mode == RuntimeGpuMode::IntegratedOnly {
+            let _ = Command::new("systemctl")
+                .args(["stop", "--no-block", "nvidia-powerd.service"])
+                .status();
+        }
+        mode
+    }
+
     fn log_nvidia_holders_if_any(&self) {
         if !self.allow_external_commands {
             return;
@@ -330,6 +392,7 @@ impl GpuManager {
                 self.unlock_device_nodes();
             }
         }
+        self.sync_boot_lock_sentinel(mode);
         self.write_mode_file(mode);
     }
 
@@ -663,6 +726,54 @@ mod tests {
         assert_eq!(file_mode(&join_root(&root, "/dev/nvidia0")), 0o666);
         mgr.enforce_vfs_lock_if_needed();
         assert_eq!(file_mode(&join_root(&root, "/dev/nvidia0")), 0o666);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn early_boot_lock_syncs_sentinel_and_locks_only_nvidia_nodes() {
+        let root = temp_root("early_boot_lock");
+        seed_gpu_fixture(&root);
+        let config_path = root.join("config.toml");
+        let mode_file = root.join("run/gpu-mode");
+        let sentinel = join_root(&root, GPU_LOCK_ON_BOOT_SENTINEL);
+
+        // IntegratedOnly config locks NVIDIA nodes, writes sentinel, leaves Intel i915 untouched.
+        fs::write(&config_path, "runtime_gpu_mode = \"IntegratedOnly\"\n").unwrap();
+        let mode = GpuManager::early_boot_lock(&root, &config_path, &mode_file, false);
+        assert_eq!(mode, RuntimeGpuMode::IntegratedOnly);
+        assert_eq!(fs::read_to_string(&sentinel).unwrap(), "1\n");
+        assert_eq!(file_mode(&sentinel), 0o644);
+        assert_eq!(file_mode(&join_root(&root, "/dev/nvidia0")), 0o600);
+        assert_eq!(file_mode(&join_root(&root, "/dev/nvidiactl")), 0o600);
+        assert_eq!(file_mode(&join_root(&root, "/dev/dri/renderD129")), 0o600);
+        assert_eq!(file_mode(&join_root(&root, "/dev/dri/renderD128")), 0o666);
+        assert_eq!(fs::read_to_string(&mode_file).unwrap(), "integrated\n");
+
+        // Hybrid config keeps sentinel present and locks NVIDIA nodes while idle.
+        fs::write(&config_path, "runtime_gpu_mode = \"Hybrid\"\n").unwrap();
+        let mode = GpuManager::early_boot_lock(&root, &config_path, &mode_file, false);
+        assert_eq!(mode, RuntimeGpuMode::Hybrid);
+        assert!(sentinel.exists());
+        assert_eq!(file_mode(&join_root(&root, "/dev/nvidia0")), 0o600);
+        assert_eq!(fs::read_to_string(&mode_file).unwrap(), "hybrid\n");
+
+        // DedicatedOffload config removes sentinel and unlocks NVIDIA nodes.
+        fs::write(&config_path, "runtime_gpu_mode = \"DedicatedOffload\"\n").unwrap();
+        let mode = GpuManager::early_boot_lock(&root, &config_path, &mode_file, false);
+        assert_eq!(mode, RuntimeGpuMode::DedicatedOffload);
+        assert!(!sentinel.exists());
+        assert_eq!(file_mode(&join_root(&root, "/dev/nvidia0")), 0o666);
+        assert_eq!(file_mode(&join_root(&root, "/dev/dri/renderD129")), 0o666);
+        assert_eq!(fs::read_to_string(&mode_file).unwrap(), "dedicated\n");
+
+        // Missing config file fails safe to IntegratedOnly.
+        let missing = root.join("nonexistent.toml");
+        let mode = GpuManager::early_boot_lock(&root, &missing, &mode_file, false);
+        assert_eq!(mode, RuntimeGpuMode::IntegratedOnly);
+        assert!(sentinel.exists());
+        assert_eq!(file_mode(&join_root(&root, "/dev/nvidia0")), 0o600);
 
         let _ = fs::remove_dir_all(&root);
     }

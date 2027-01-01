@@ -133,8 +133,6 @@ export class DashboardView {
       preset: ds?.active_preset ?? null,
       gpuRuntime: ds?.runtime_gpu_mode ?? null,
       leases: ds?.active_gpu_leases.length ?? 0,
-      boost: ds?.build_boost_active ?? false,
-      boostPct: state.config?.power_optimizer.build_boost_battery_pct ?? 65,
       allowCustomLow: state.config?.allow_custom_on_low_wattage ?? false,
       allowPerfBat: state.config?.allow_performance_on_battery ?? false,
       batPct: ds?.telemetry.battery_percent ?? null,
@@ -197,9 +195,6 @@ export class DashboardView {
     const profile = ds?.hardware_profile ?? null;
     const disabled = !state.connected || !ds;
 
-    const boostActive = Boolean(ds?.build_boost_active);
-    const boostPct = cfg?.power_optimizer.build_boost_battery_pct ?? 65;
-
     const head = el(
       "div",
       { class: "page-head" },
@@ -208,33 +203,6 @@ export class DashboardView {
         undefined,
         el("h1", { class: "page-title" }, t("overview.title")),
         el("p", { class: "page-sub" }, t("overview.subtitle"))
-      ),
-      el(
-        "div",
-        { style: "display:inline-flex;align-items:center" },
-        el(
-          "button",
-          {
-            type: "button",
-            class: `btn${boostActive ? " btn--primary" : ""}`,
-            disabled,
-            onclick: () =>
-              void api
-                .setBuildBoost(!boostActive, 900)
-                .then((res) => {
-                  store.updateBuildBoost(res.active, res.expires_at_ms);
-                  showToast(
-                    res.active
-                      ? t("overview.toastBoostOn", { pct: boostPct })
-                      : t("overview.toastBoostOff"),
-                    "success"
-                  );
-                })
-                .catch(() => showToast(t("errors.generic"), "error")),
-          },
-          boostActive ? t("overview.boostOn", { pct: boostPct }) : t("overview.boostOff")
-        ),
-        infoTip(t("overview.boostInfo"), "down-right")
       )
     );
 

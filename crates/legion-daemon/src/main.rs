@@ -14,6 +14,7 @@ use legion_core::{
 use legion_core::{DEFAULT_UNIX_SOCKET, LEGACY_UNIX_SOCKET};
 
 use legion_daemon::config_store::{default_config_path, ConfigStore};
+use legion_daemon::gpu_manager::GpuManager;
 use legion_daemon::hardware_probe::{probe_hardware_from_root, save_hardware_profile};
 use legion_daemon::ipc_server;
 #[cfg(not(target_os = "windows"))]
@@ -46,6 +47,10 @@ struct Cli {
     /// Output path for --probe-hardware (use `-` for stdout).
     #[arg(long)]
     output: Option<PathBuf>,
+
+    /// Lock NVIDIA device nodes early at boot according to config.toml and exit.
+    #[arg(long)]
+    early_gpu_lock: bool,
 
     /// IPC listen endpoint (TCP addr on Windows; Unix socket path on Unix, overrides LEGION_TOOLKIT_SOCKET / LEGION_CTL_SOCKET).
     #[arg(long)]
@@ -179,6 +184,17 @@ fn select_backend(use_mock: bool, model_name: String) -> Result<SelectedBackend,
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+
+    if cli.early_gpu_lock {
+        let config_path = cli.config.clone().unwrap_or_else(default_config_path);
+        GpuManager::early_boot_lock(
+            Path::new("/"),
+            &config_path,
+            Path::new(DEFAULT_GPU_MODE_FILE),
+            true,
+        );
+        return ExitCode::SUCCESS;
+    }
 
     if cli.probe_hardware {
         let source = if cli.mock { "mock_probe" } else { "postinst" };

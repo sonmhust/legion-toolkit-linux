@@ -24,7 +24,7 @@
     "gpuBadgeHybrid": "Discrete GPU on demand · 0 W",
     "gpuBadgeReady": "Discrete GPU ready · 0 W",
     "gpuBadgeActive": "Discrete GPU active",
-    "gpuSidebarOff": "Sleeping · 0 W",
+    "gpuSidebarOff": "Sleeping",
     "gpuSidebarActive": "Active",
     "powerSource": "Power Source",
     "powerMode": "Power Mode",

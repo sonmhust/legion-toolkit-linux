@@ -149,7 +149,7 @@ function renderTelemetryStrip(state: StoreState): void {
   if (!tel || !state.connected) {
     setElementText(document.querySelector<HTMLElement>('[data-kpi="cpu-temp"]'), "--");
     setElementText(gpuEl, "--");
-    gpuEl?.classList.remove("tel-item__val--asleep");
+    gpuEl?.classList.remove("tel-item__val--asleep", "tel-item__val--active");
     gpuUnit?.classList.remove("hidden");
     setElementText(document.querySelector<HTMLElement>('[data-kpi="fan-rpm"]'), "--");
     setElementText(document.querySelector<HTMLElement>('[data-kpi="wall-power"]'), "--");
@@ -165,9 +165,11 @@ function renderTelemetryStrip(state: StoreState): void {
   if (tel.gpu_temp_c !== null && Number.isFinite(tel.gpu_temp_c)) {
     setElementText(gpuEl, String(Math.round(tel.gpu_temp_c)));
     gpuEl?.classList.remove("tel-item__val--asleep");
+    gpuEl?.classList.add("tel-item__val--active");
     gpuUnit?.classList.remove("hidden");
   } else {
     setElementText(gpuEl, t("telemetry.gpuAsleep"));
+    gpuEl?.classList.remove("tel-item__val--active");
     gpuEl?.classList.add("tel-item__val--asleep");
     gpuUnit?.classList.add("hidden");
   }
@@ -194,13 +196,11 @@ function renderSidebarFooterAndGpuBadge(state: StoreState): void {
   const modeVal = document.getElementById("sidebar-mode-val");
   const srcVal = document.getElementById("sidebar-source-val");
   const gpuVal = document.getElementById("sidebar-gpu-val");
-  const badge = document.getElementById("header-gpu-badge");
 
   if (!ds || !state.connected) {
     setElementText(modeVal, "--");
     setElementText(srcVal, "--");
     setElementText(gpuVal, "--");
-    setElementText(badge, "--");
     return;
   }
 
@@ -223,19 +223,6 @@ function renderSidebarFooterAndGpuBadge(state: StoreState): void {
 
   const gpuAwake = ds.dgpu_status.state === "Active";
   setElementText(gpuVal, gpuAwake ? t("telemetry.gpuSidebarActive") : t("telemetry.gpuSidebarOff"));
-
-  if (badge) {
-    if (ds.runtime_gpu_mode === "IntegratedOnly") {
-      badge.className = "badge badge--cool";
-      setElementText(badge, t("telemetry.gpuBadgeOff"));
-    } else if (ds.runtime_gpu_mode === "Hybrid") {
-      badge.className = gpuAwake ? "badge badge--warm" : "badge badge--info";
-      setElementText(badge, gpuAwake ? t("telemetry.gpuBadgeActive") : t("telemetry.gpuBadgeHybrid"));
-    } else {
-      badge.className = gpuAwake ? "badge badge--warm" : "badge badge--info";
-      setElementText(badge, gpuAwake ? t("telemetry.gpuBadgeActive") : t("telemetry.gpuBadgeReady"));
-    }
-  }
 }
 
 function renderPowerInfoPopover(state: StoreState): void {

@@ -24,7 +24,7 @@
     "gpuBadgeHybrid": "GPU rời tự động · 0 W",
     "gpuBadgeReady": "GPU rời sẵn sàng · 0 W",
     "gpuBadgeActive": "GPU rời đang bật",
-    "gpuSidebarOff": "Đang nghỉ · 0 W",
+    "gpuSidebarOff": "Đang nghỉ",
     "gpuSidebarActive": "Đang chạy",
     "powerSource": "Nguồn điện",
     "powerMode": "Chế độ nguồn",
